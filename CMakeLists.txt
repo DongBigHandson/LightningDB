@@ -67,6 +67,11 @@ set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googlebenchmark)
 
 # ---------------------------------------------------------------------------
+# Storage library (M2: columnar storage)
+# ---------------------------------------------------------------------------
+add_subdirectory(storage)
+
+# ---------------------------------------------------------------------------
 # Testing
 # ---------------------------------------------------------------------------
 enable_testing()
