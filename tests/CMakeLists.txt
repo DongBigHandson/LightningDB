@@ -8,6 +8,7 @@ gtest_discover_tests(lightningdb_test)
 add_executable(lightningdb_storage_test
     test_column.cpp
     test_table.cpp
+    test_catalog.cpp
 )
 target_link_libraries(lightningdb_storage_test PRIVATE
     gtest_main
