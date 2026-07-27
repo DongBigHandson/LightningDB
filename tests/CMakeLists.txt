@@ -48,3 +48,13 @@ if(USE_GPU)
     )
     gtest_discover_tests(lightningdb_gpu_test)
 endif()
+
+# M6 CPU Hash Join 测试（链接 lightningdb_executor）
+add_executable(lightningdb_join_test
+    test_join.cpp
+)
+target_link_libraries(lightningdb_join_test PRIVATE
+    gtest_main
+    lightningdb_executor
+)
+gtest_discover_tests(lightningdb_join_test)

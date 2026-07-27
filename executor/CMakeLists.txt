@@ -1,5 +1,6 @@
-# 执行引擎模块：Volcano 执行框架 + Scan/Filter/Project 算子 + 表达式求值
+# 执行引擎模块：Volcano 执行框架 + Scan/Filter/Project/HashJoin 算子 + 表达式求值
 # M5: USE_GPU=ON 时额外编译 GpuScan/GpuFilter CUDA 算子
+# M6: 新增 HashJoin 算子（CPU 版，build/probe 两阶段）
 # 源文件路径相对于本 CMakeLists.txt 所在的 executor/ 目录
 
 set(EXECUTOR_SOURCES
@@ -7,6 +8,7 @@ set(EXECUTOR_SOURCES
     scan/scan_operator.cpp
     filter/filter_operator.cpp
     project/project_operator.cpp
+    join/hash_join_operator.cpp
     expr/expr.cpp
 )
 

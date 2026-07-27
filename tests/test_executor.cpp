@@ -58,18 +58,18 @@ TEST(Executor, SelectStar) {
     EXPECT_EQ(age_col->get(99), 20 + 99 % 50);
 }
 
-// 验证 Executor 对未支持的算子抛 "not supported in M4"
+// 验证 Executor 对未支持的算子抛 "not supported"
+// M6 起 JOIN 已支持（HashJoinOperator），仅 AGGREGATE/SORT/LIMIT 仍不支持
 TEST(Executor, UnsupportedThrows) {
     Catalog catalog;
     catalog.add_table(make_customer_table(10));
 
     Executor executor(&catalog);
-    // GROUP BY → AGGREGATE，M4 不支持
+    // GROUP BY → AGGREGATE，仍不支持
     EXPECT_THROW(executor.execute_sql("SELECT id, COUNT(*) FROM customer GROUP BY id"),
                  std::runtime_error);
-    // JOIN，M4 不支持
-    EXPECT_THROW(executor.execute_sql("SELECT * FROM customer JOIN customer ON id = id"),
-                 std::runtime_error);
+    // JOIN 在 M6 已支持，不再抛错（自连接 customer JOIN customer ON id = id 应能执行）
+    EXPECT_NO_THROW(executor.execute_sql("SELECT * FROM customer JOIN customer ON id = id"));
 }
 
 // M4 Task 12 验证：SELECT id 单列投影
