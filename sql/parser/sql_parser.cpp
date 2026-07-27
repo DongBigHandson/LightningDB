@@ -325,6 +325,14 @@ std::unique_ptr<LogicalPlanNode> SQLParser::parse_select() {
 
     // 解析 GROUP BY
     bool has_group_by = false;
+    bool has_agg_func = false;
+    // 检测 SELECT 列表中是否包含聚合函数（FUNC_CALL）
+    for (const auto& p : projections) {
+        if (p && p->kind == Expr::FUNC_CALL) {
+            has_agg_func = true;
+            break;
+        }
+    }
     if (match_keyword("GROUP")) {
         expect_keyword("BY", "after GROUP");
         auto group_by = parse_expr_list();
@@ -341,6 +349,19 @@ std::unique_ptr<LogicalPlanNode> SQLParser::parse_select() {
         }
         agg_node->children.push_back(std::move(current));
         current = std::move(agg_node);
+    } else if (has_agg_func && !is_star) {
+        // M8: 标量聚合（无 GROUP BY 但 SELECT 列表含聚合函数）
+        // 例如 SELECT COUNT(*), SUM(x) FROM t
+        auto agg_node = std::make_unique<LogicalPlanNode>(LogicalOpType::AGGREGATE);
+        // group_by 为空，表示全局单一分组
+        for (auto& p : projections) {
+            if (p && p->kind == Expr::FUNC_CALL) {
+                agg_node->aggregates.push_back(std::move(p));
+            }
+        }
+        agg_node->children.push_back(std::move(current));
+        current = std::move(agg_node);
+        has_group_by = true;  // 复用标志：避免后续创建 PROJECT 覆盖 AGGREGATE
     }
 
     // 解析 ORDER BY

@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 
+#include "executor/agg/agg_operator.h"
 #include "executor/expr/expr.h"
 #include "executor/filter/filter_operator.h"
 #include "executor/join/hash_join_operator.h"
@@ -11,6 +12,7 @@
 #include "storage/table/schema.h"
 
 #ifdef LIGHTNINGDB_USE_GPU
+#include "executor/agg/gpu_agg_operator.cuh"
 #include "executor/join/gpu_hash_join_v1.h"
 #ifdef LIGHTNINGDB_USE_V2_SHARED_MEM
 #include "executor/join/gpu_hash_join_v2.h"
@@ -85,8 +87,86 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
             return std::make_unique<ProjectOperator>(
                 std::move(child), std::move(projs), std::move(out_schema));
         }
-        case LogicalOpType::AGGREGATE:
-            throw std::runtime_error("not supported in M4: GROUP BY / aggregate");
+        case LogicalOpType::AGGREGATE: {
+            // M8: Aggregation 算子（GROUP BY + SUM/COUNT/AVG/MIN/MAX）
+            auto child = build_operator(*plan.children[0]);
+            Schema child_schema = child->output_schema();
+
+            // 解析 group_by 表达式（M8 只支持单列 COLUMN_REF）
+            std::vector<std::unique_ptr<Expr>> group_by_exprs;
+            for (const auto& g : plan.group_by) {
+                group_by_exprs.push_back(g->clone());
+            }
+
+            // 解析 aggregates：每个 FUNC_CALL → AggFunc + arg Expr
+            std::vector<AggFunc> agg_funcs;
+            std::vector<std::unique_ptr<Expr>> agg_args;
+            agg_funcs.reserve(plan.aggregates.size());
+            agg_args.reserve(plan.aggregates.size());
+            for (const auto& agg_expr : plan.aggregates) {
+                if (agg_expr->kind != Expr::FUNC_CALL) {
+                    throw std::runtime_error(
+                        "AGGREGATE: expected FUNC_CALL but got non-function expr");
+                }
+                AggFunc func = parse_agg_func(agg_expr->name);
+
+                // COUNT(*) 或 COUNT(col)：M8 一律按 COUNT(*) 处理
+                // 其他聚合函数需要恰好 1 个参数（COLUMN_REF）
+                if (func == AggFunc::COUNT) {
+                    // COUNT(*) 或 COUNT(col) → 不读参数列
+                    agg_funcs.push_back(func);
+                    agg_args.push_back(nullptr);  // 占位
+                } else {
+                    if (agg_expr->children.size() != 1) {
+                        throw std::runtime_error(
+                            "AGGREGATE: " + agg_expr->name +
+                            " expects exactly 1 argument");
+                    }
+                    agg_funcs.push_back(func);
+                    agg_args.push_back(agg_expr->children[0]->clone());
+                }
+            }
+
+            // 构建输出 schema：[group_by cols] + [agg result cols]
+            std::vector<ColumnDef> out_cols;
+            for (const auto& g : group_by_exprs) {
+                int idx = find_column_in_schema(child_schema, g->name);
+                if (idx < 0) {
+                    throw std::runtime_error(
+                        "AGGREGATE: group by column not found: " + g->name);
+                }
+                out_cols.push_back({strip_table_prefix(g->name),
+                                    child_schema.column(idx).type});
+            }
+            for (size_t a = 0; a < agg_funcs.size(); a++) {
+                std::string agg_name = std::string(agg_func_name(agg_funcs[a]));
+                // 列名：COUNT(*) / SUM(col) / AVG(col) / MIN(col) / MAX(col)
+                std::string arg_str;
+                if (agg_funcs[a] == AggFunc::COUNT) {
+                    arg_str = "*";
+                } else {
+                    arg_str = strip_table_prefix(agg_args[a]->name);
+                }
+                std::string col_name = agg_name + "(" + arg_str + ")";
+                TypeId result_type = (agg_funcs[a] == AggFunc::AVG)
+                                         ? TypeId::DOUBLE
+                                         : TypeId::INT64;
+                out_cols.push_back({col_name, result_type});
+            }
+            Schema out_schema(std::move(out_cols));
+
+#ifdef LIGHTNINGDB_USE_GPU
+            return std::make_unique<GpuAggOperator>(
+                std::move(child), std::move(group_by_exprs),
+                std::move(agg_funcs), std::move(agg_args),
+                std::move(out_schema));
+#else
+            return std::make_unique<AggOperator>(
+                std::move(child), std::move(group_by_exprs),
+                std::move(agg_funcs), std::move(agg_args),
+                std::move(out_schema));
+#endif
+        }
         case LogicalOpType::JOIN: {
             // M6/M7: 构建 HashJoinOperator
             // left = 探测侧（SQL 左表），right = 构建侧（SQL 右表）

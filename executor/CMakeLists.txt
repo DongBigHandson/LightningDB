@@ -9,6 +9,7 @@ set(EXECUTOR_SOURCES
     filter/filter_operator.cpp
     project/project_operator.cpp
     join/hash_join_operator.cpp
+    agg/agg_operator.cpp
     expr/expr.cpp
 )
 
@@ -18,6 +19,7 @@ if(USE_GPU)
         filter/gpu_filter_operator.cu
         join/gpu_hash_join_v1.cu
         join/gpu_hash_join_v2.cu
+        agg/gpu_agg_operator.cu
     )
 endif()
 

@@ -68,3 +68,13 @@ target_link_libraries(lightningdb_join_test PRIVATE
     lightningdb_executor
 )
 gtest_discover_tests(lightningdb_join_test)
+
+# M8 Aggregation 测试（链接 lightningdb_executor）
+add_executable(lightningdb_agg_test
+    test_agg.cpp
+)
+target_link_libraries(lightningdb_agg_test PRIVATE
+    gtest_main
+    lightningdb_executor
+)
+gtest_discover_tests(lightningdb_agg_test)

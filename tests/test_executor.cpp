@@ -59,17 +59,24 @@ TEST(Executor, SelectStar) {
 }
 
 // 验证 Executor 对未支持的算子抛 "not supported"
-// M6 起 JOIN 已支持（HashJoinOperator），仅 AGGREGATE/SORT/LIMIT 仍不支持
+// M6 起 JOIN 已支持（HashJoinOperator）
+// M8 起 AGGREGATE 已支持（AggOperator / GpuAggOperator）
+// 仅 SORT/LIMIT 仍不支持
 TEST(Executor, UnsupportedThrows) {
     Catalog catalog;
     catalog.add_table(make_customer_table(10));
 
     Executor executor(&catalog);
-    // GROUP BY → AGGREGATE，仍不支持
-    EXPECT_THROW(executor.execute_sql("SELECT id, COUNT(*) FROM customer GROUP BY id"),
-                 std::runtime_error);
+    // GROUP BY 在 M8 已支持，不再抛错
+    EXPECT_NO_THROW(executor.execute_sql("SELECT id, COUNT(*) FROM customer GROUP BY id"));
     // JOIN 在 M6 已支持，不再抛错（自连接 customer JOIN customer ON id = id 应能执行）
     EXPECT_NO_THROW(executor.execute_sql("SELECT * FROM customer JOIN customer ON id = id"));
+    // ORDER BY → SORT，仍不支持
+    EXPECT_THROW(executor.execute_sql("SELECT id FROM customer ORDER BY id"),
+                 std::runtime_error);
+    // LIMIT 仍不支持
+    EXPECT_THROW(executor.execute_sql("SELECT id FROM customer LIMIT 5"),
+                 std::runtime_error);
 }
 
 // M4 Task 12 验证：SELECT id 单列投影
