@@ -78,3 +78,13 @@ target_link_libraries(lightningdb_agg_test PRIVATE
     lightningdb_executor
 )
 gtest_discover_tests(lightningdb_agg_test)
+
+# M9 查询优化器测试（链接 lightningdb_executor，含 cost model + join swap）
+add_executable(lightningdb_optimizer_test
+    test_optimizer.cpp
+)
+target_link_libraries(lightningdb_optimizer_test PRIVATE
+    gtest_main
+    lightningdb_executor
+)
+gtest_discover_tests(lightningdb_optimizer_test)

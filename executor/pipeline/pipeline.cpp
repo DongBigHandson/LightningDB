@@ -13,7 +13,9 @@
 
 #ifdef LIGHTNINGDB_USE_GPU
 #include "executor/agg/gpu_agg_operator.cuh"
+#include "executor/filter/gpu_filter_operator.h"
 #include "executor/join/gpu_hash_join_v1.h"
+#include "executor/scan/gpu_scan_operator.h"
 #ifdef LIGHTNINGDB_USE_V2_SHARED_MEM
 #include "executor/join/gpu_hash_join_v2.h"
 #endif
@@ -37,10 +39,11 @@ Batch Pipeline::next() { return root_->next(); }
 
 void Pipeline::reset() { root_->reset(); }
 
-Executor::Executor(Catalog* catalog) : catalog_(catalog) {}
+Executor::Executor(Catalog* catalog)
+    : catalog_(catalog), cost_model_(catalog) {}
 
 std::vector<Batch> Executor::execute(const LogicalPlanNode& plan) {
-    auto root = build_operator(plan);
+    auto root = build_operator_with_optimization(plan);
     Pipeline pipeline(std::move(root));
     return pipeline.execute();
 }
@@ -51,24 +54,60 @@ std::vector<Batch> Executor::execute_sql(const std::string& sql) {
     return execute(*plan);
 }
 
-std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) {
+// M9 优化器入口：估算 plan → 决定 use_gpu → 调 build_operator 构建算子树
+std::unique_ptr<Operator> Executor::build_operator_with_optimization(
+    const LogicalPlanNode& plan) {
+    // 1. 用 cost model 估算 plan 的数据量与建议路径
+    last_estimate_ = cost_model_.estimate(plan);
+    // join_swapped 由 build_operator 在 JOIN 节点处设置，先重置
+    last_estimate_.join_swapped = false;
+
+    // 2. 决定 use_gpu：force_gpu 优先，否则按 cost model 建议
+    bool want_gpu = force_gpu_ || last_estimate_.prefer_gpu;
+#ifdef LIGHTNINGDB_USE_GPU
+    bool use_gpu = want_gpu;
+#else
+    // 编译期未启用 GPU，force_gpu 也无法生效，回退 CPU
+    bool use_gpu = false;
+#endif
+    last_used_gpu_ = use_gpu;
+
+    // 3. 构建对应算子树
+    return build_operator(plan, use_gpu);
+}
+
+std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan,
+                                                   bool use_gpu) {
     switch (plan.op_type) {
         case LogicalOpType::SCAN: {
             Table* table = catalog_->get_table(plan.table_name);
             if (!table) {
                 throw std::runtime_error("table not found: " + plan.table_name);
             }
+#ifdef LIGHTNINGDB_USE_GPU
+            if (use_gpu) {
+                return std::make_unique<GpuScanOperator>(table, table->schema());
+            }
+#endif
             return std::make_unique<ScanOperator>(table, table->schema());
         }
         case LogicalOpType::FILTER: {
             // Filter 的输出 schema 与 child 相同
-            auto child = build_operator(*plan.children[0]);
+            auto child = build_operator(*plan.children[0], use_gpu);
             Schema child_schema = child->output_schema();
+            auto predicate = plan.predicate->clone();
+#ifdef LIGHTNINGDB_USE_GPU
+            if (use_gpu) {
+                return std::make_unique<GpuFilterOperator>(
+                    std::move(child), std::move(predicate), std::move(child_schema));
+            }
+#endif
             return std::make_unique<FilterOperator>(
-                std::move(child), plan.predicate->clone(), std::move(child_schema));
+                std::move(child), std::move(predicate), std::move(child_schema));
         }
         case LogicalOpType::PROJECT: {
-            auto child = build_operator(*plan.children[0]);
+            // PROJECT 无 GPU 版本（投影在 CPU 上做即可），child 仍按 use_gpu 构建
+            auto child = build_operator(*plan.children[0], use_gpu);
             Schema child_schema = child->output_schema();
             // 根据投影表达式推断输出 schema
             std::vector<ColumnDef> out_cols;
@@ -89,7 +128,7 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
         }
         case LogicalOpType::AGGREGATE: {
             // M8: Aggregation 算子（GROUP BY + SUM/COUNT/AVG/MIN/MAX）
-            auto child = build_operator(*plan.children[0]);
+            auto child = build_operator(*plan.children[0], use_gpu);
             Schema child_schema = child->output_schema();
 
             // 解析 group_by 表达式（M8 只支持单列 COLUMN_REF）
@@ -156,22 +195,42 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
             Schema out_schema(std::move(out_cols));
 
 #ifdef LIGHTNINGDB_USE_GPU
-            return std::make_unique<GpuAggOperator>(
-                std::move(child), std::move(group_by_exprs),
-                std::move(agg_funcs), std::move(agg_args),
-                std::move(out_schema));
-#else
+            if (use_gpu) {
+                return std::make_unique<GpuAggOperator>(
+                    std::move(child), std::move(group_by_exprs),
+                    std::move(agg_funcs), std::move(agg_args),
+                    std::move(out_schema));
+            }
+#endif
             return std::make_unique<AggOperator>(
                 std::move(child), std::move(group_by_exprs),
                 std::move(agg_funcs), std::move(agg_args),
                 std::move(out_schema));
-#endif
         }
         case LogicalOpType::JOIN: {
-            // M6/M7: 构建 HashJoinOperator
-            // left = 探测侧（SQL 左表），right = 构建侧（SQL 右表）
-            auto left = build_operator(*plan.children[0]);
-            auto right = build_operator(*plan.children[1]);
+            // M9: 估算左右子树行数，小表自动放 build side（right child）
+            // HashJoinOperator 约定：left=探测侧（大表），right=构建侧（小表）
+            // 若用户写反（小表在左），swap 让小表回到 right
+            //
+            // swap 阈值：仅当小表 >= kSwapMinRows 时才 swap。
+            // 微型表（如测试中的 2-3 行表）swap 无性能收益且会改变输出列顺序，
+            // 不值得交换。1000 行以上的表 swap 才有实际意义。
+            static constexpr size_t kSwapMinRows = 1000;
+            size_t left_rows = cost_model_.estimate_rows(*plan.children[0]);
+            size_t right_rows = cost_model_.estimate_rows(*plan.children[1]);
+            size_t smaller_rows = left_rows < right_rows ? left_rows : right_rows;
+            bool swap = (left_rows < right_rows) && (smaller_rows >= kSwapMinRows);
+            if (swap) {
+                last_estimate_.join_swapped = true;
+            }
+
+            const LogicalPlanNode& left_plan =
+                swap ? *plan.children[1] : *plan.children[0];
+            const LogicalPlanNode& right_plan =
+                swap ? *plan.children[0] : *plan.children[1];
+
+            auto left = build_operator(left_plan, use_gpu);
+            auto right = build_operator(right_plan, use_gpu);
             Schema left_schema = left->output_schema();
             Schema right_schema = right->output_schema();
 
@@ -188,6 +247,10 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
             }
             std::string left_key = strip_table_prefix(plan.join_cond->children[0]->name);
             std::string right_key = strip_table_prefix(plan.join_cond->children[1]->name);
+            // swap 后，物理 left 是原 right，物理 right 是原 left，key 也要跟着交换
+            if (swap) {
+                std::swap(left_key, right_key);
+            }
 
             // 构建输出 schema：左表列 + 右表列
             // 列名冲突时右表列加 "_right" 后缀（如两表都有 customer_id）
@@ -206,25 +269,26 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
             Schema out_schema(std::move(out_cols));
 
 #ifdef LIGHTNINGDB_USE_GPU
-            // M7: GPU Hash Join
+            if (use_gpu) {
+                // M7: GPU Hash Join
 #ifdef LIGHTNINGDB_USE_V2_SHARED_MEM
-            return std::make_unique<GpuHashJoinV2>(
-                std::move(left), std::move(right),
-                std::move(left_key), std::move(right_key),
-                plan.join_type, std::move(out_schema));
+                return std::make_unique<GpuHashJoinV2>(
+                    std::move(left), std::move(right),
+                    std::move(left_key), std::move(right_key),
+                    plan.join_type, std::move(out_schema));
 #else
-            return std::make_unique<GpuHashJoinV1>(
-                std::move(left), std::move(right),
-                std::move(left_key), std::move(right_key),
-                plan.join_type, std::move(out_schema));
+                return std::make_unique<GpuHashJoinV1>(
+                    std::move(left), std::move(right),
+                    std::move(left_key), std::move(right_key),
+                    plan.join_type, std::move(out_schema));
 #endif
-#else
+            }
+#endif
             // M6: CPU Hash Join
             return std::make_unique<HashJoinOperator>(
                 std::move(left), std::move(right),
                 std::move(left_key), std::move(right_key),
                 plan.join_type, std::move(out_schema));
-#endif
         }
         case LogicalOpType::SORT:
             throw std::runtime_error("not supported in M4: ORDER BY");

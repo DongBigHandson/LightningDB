@@ -152,14 +152,37 @@ TEST(HashJoin, OneMillionRowsJoin) {
     // 性能要求：< 10 秒
     EXPECT_LT(ms, 10000);
 
-    // 抽查首行：(id=0, key=0, key_right=0, name="name_0")
+    // 顺序无关的一致性检查（GPU Join 输出顺序非确定，不能抽查首行）
+    // big: key=id%1000，所以 key=0 的行有 1000 个（id=0,1000,...,999000）
+    // small: key=0 → name="name_0"
+    // 验证：1) join 条件成立：big.key == small.key（columns[1] == columns[2]）
+    //       2) key=0 的行恰好 1000 个
+    //       3) key=0 的行 name 都是 "name_0"
     ASSERT_GE(batches.size(), 1u);
-    auto* id_col = static_cast<Int64Column*>(batches[0].columns[0]);
-    auto* key_col = static_cast<Int64Column*>(batches[0].columns[1]);
-    auto* name_col = static_cast<StringColumn*>(batches[0].columns[3]);
-    EXPECT_EQ(id_col->get(0), 0);
-    EXPECT_EQ(key_col->get(0), 0);
-    EXPECT_EQ(name_col->get_value(0), "name_0");
+    size_t key_zero_count = 0;
+    size_t join_cond_violations = 0;
+    size_t name_mismatch = 0;
+    for (const auto& b : batches) {
+        ASSERT_EQ(b.columns.size(), 4u);
+        auto* key_col = static_cast<Int64Column*>(b.columns[1]);
+        auto* key_right_col = static_cast<Int64Column*>(b.columns[2]);
+        auto* name_col = static_cast<StringColumn*>(b.columns[3]);
+        for (size_t i = 0; i < b.num_rows; i++) {
+            // join 条件：big.key 应等于 small.key
+            if (key_col->get(i) != key_right_col->get(i)) {
+                join_cond_violations++;
+            }
+            if (key_col->get(i) == 0) {
+                key_zero_count++;
+                if (name_col->get_value(i) != "name_0") {
+                    name_mismatch++;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(join_cond_violations, 0u);
+    EXPECT_EQ(name_mismatch, 0u);
+    EXPECT_EQ(key_zero_count, 1000u);
 }
 
 // 测试 3：LEFT JOIN 带 NULL
