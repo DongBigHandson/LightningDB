@@ -72,6 +72,11 @@ FetchContent_MakeAvailable(googlebenchmark)
 add_subdirectory(storage)
 
 # ---------------------------------------------------------------------------
+# SQL library (M3: self-developed recursive descent parser + LogicalPlan)
+# ---------------------------------------------------------------------------
+add_subdirectory(sql)
+
+# ---------------------------------------------------------------------------
 # Testing
 # ---------------------------------------------------------------------------
 enable_testing()
