@@ -3,6 +3,9 @@
 add_library(lightningdb_executor STATIC
     pipeline/pipeline.cpp
     scan/scan_operator.cpp
+    filter/filter_operator.cpp
+    project/project_operator.cpp
+    expr/expr.cpp
 )
 
 # 头文件包含路径设为项目根目录
