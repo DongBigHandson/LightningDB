@@ -36,3 +36,15 @@ target_link_libraries(lightningdb_executor_test PRIVATE
     lightningdb_executor
 )
 gtest_discover_tests(lightningdb_executor_test)
+
+# M5 GPU 执行引擎测试（仅 USE_GPU=ON 时编译）
+if(USE_GPU)
+    add_executable(lightningdb_gpu_test
+        test_gpu_executor.cpp
+    )
+    target_link_libraries(lightningdb_gpu_test PRIVATE
+        gtest_main
+        lightningdb_executor
+    )
+    gtest_discover_tests(lightningdb_gpu_test)
+endif()

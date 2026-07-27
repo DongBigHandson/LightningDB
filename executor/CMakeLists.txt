@@ -1,12 +1,23 @@
 # 执行引擎模块：Volcano 执行框架 + Scan/Filter/Project 算子 + 表达式求值
+# M5: USE_GPU=ON 时额外编译 GpuScan/GpuFilter CUDA 算子
 # 源文件路径相对于本 CMakeLists.txt 所在的 executor/ 目录
-add_library(lightningdb_executor STATIC
+
+set(EXECUTOR_SOURCES
     pipeline/pipeline.cpp
     scan/scan_operator.cpp
     filter/filter_operator.cpp
     project/project_operator.cpp
     expr/expr.cpp
 )
+
+if(USE_GPU)
+    list(APPEND EXECUTOR_SOURCES
+        scan/gpu_scan_operator.cu
+        filter/gpu_filter_operator.cu
+    )
+endif()
+
+add_library(lightningdb_executor STATIC ${EXECUTOR_SOURCES})
 
 # 头文件包含路径设为项目根目录
 target_include_directories(lightningdb_executor PUBLIC
@@ -18,5 +29,11 @@ target_link_libraries(lightningdb_executor PUBLIC
     lightningdb_storage
     lightningdb_sql
 )
+
+# USE_GPU=ON 时链接 GPU 库并定义编译宏
+if(USE_GPU)
+    target_link_libraries(lightningdb_executor PUBLIC lightningdb_gpu)
+    target_compile_definitions(lightningdb_executor PUBLIC LIGHTNINGDB_USE_GPU)
+endif()
 
 target_compile_features(lightningdb_executor PUBLIC cxx_std_17)
