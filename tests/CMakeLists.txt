@@ -1,5 +1,5 @@
 add_executable(lightningdb_test test_hello.cu)
-target_link_libraries(lightningdb_test PRIVATE gtest)
+target_link_libraries(lightningdb_test PRIVATE gtest_main)
 target_compile_options(lightningdb_test PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/O2> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>)
 include(GoogleTest)
 gtest_discover_tests(lightningdb_test)

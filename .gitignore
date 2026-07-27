@@ -1,30 +1,29 @@
-# Build artifacts
+# Build
 build/
 out/
+cmake-build-*/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
 
 # IDE
-.vs/
 .vscode/
+.idea/
 .cache/
-*.user
 
-# Compiled
-*.exe
-*.obj
-*.pdb
-*.lib
-*.dll
-*.so
-*.dylib
-
-# Python
+# Python (用于 M10 的报告脚本)
 __pycache__/
 *.pyc
 
-# CUDA profiler
-*.nsys-rep
-*.qdrep
-*.qdstrm
+# 输出
+results/*.json
+results/*.nsys-rep
+results/*.qdrep
 
-# Logs
-*.log
+# 临时
+*.tmp
+*.bak

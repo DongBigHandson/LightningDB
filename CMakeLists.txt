@@ -19,7 +19,10 @@ set(CMAKE_CUDA_ARCHITECTURES 120)
 # Host compiler optimization flags
 # ---------------------------------------------------------------------------
 if(MSVC)
-    add_compile_options(/O2)
+    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /EHsc")
+    set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
+    # Use UTF-8 source/execution charset to avoid Chinese-comment warnings.
+    add_compile_options(/utf-8)
 else()
     add_compile_options(-O3)
 endif()
@@ -29,6 +32,13 @@ endif()
 # nvcc proceed with the unsupported host compiler; runtime behavior is fine for
 # this project because we only use standard C++17 + CUDA runtime APIs.
 add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-allow-unsupported-compiler>)
+
+# ---------------------------------------------------------------------------
+# Output directories (unify exe/lib output so we know where to find them)
+# ---------------------------------------------------------------------------
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 # ---------------------------------------------------------------------------
 # Third-party: Google Test + Google Benchmark (FetchContent)
