@@ -22,9 +22,10 @@ if(MSVC)
     set(CMAKE_CXX_FLAGS_RELEASE "/O2 /EHsc")
     set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
     # Use UTF-8 source/execution charset to avoid Chinese-comment warnings.
-    # /utf-8 is an MSVC host-compiler flag; restrict to CXX so nvcc doesn't
-    # choke on it (nvcc would need -Xcompiler "/utf-8" instead).
+    # CXX: pass /utf-8 directly to MSVC.
+    # CUDA: pass via -Xcompiler so MSVC host compiler also treats source as UTF-8.
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
 else()
     add_compile_options(-O3)
 endif()
@@ -67,6 +68,12 @@ set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googlebenchmark)
 
 # ---------------------------------------------------------------------------
+# GPU support option (M5: self-written CUDA kernels, no cuDF dependency)
+# 默认 OFF 以保持 M4 CPU 测试不回归；ON 时编译 GpuScan/GpuFilter 算子。
+# ---------------------------------------------------------------------------
+option(USE_GPU "Enable GPU operators (self-written CUDA kernels)" OFF)
+
+# ---------------------------------------------------------------------------
 # Storage library (M2: columnar storage)
 # ---------------------------------------------------------------------------
 add_subdirectory(storage)
@@ -77,7 +84,15 @@ add_subdirectory(storage)
 add_subdirectory(sql)
 
 # ---------------------------------------------------------------------------
+# GPU library (M5: GpuBuffer/GpuColumn + CUDA kernels, only when USE_GPU=ON)
+# ---------------------------------------------------------------------------
+if(USE_GPU)
+    add_subdirectory(gpu)
+endif()
+
+# ---------------------------------------------------------------------------
 # Executor library (M4: Volcano execution engine + Scan/Filter/Project)
+# M5: USE_GPU=ON 时额外编译 GpuScan/GpuFilter 算子
 # ---------------------------------------------------------------------------
 add_subdirectory(executor)
 
