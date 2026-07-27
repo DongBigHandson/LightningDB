@@ -1,0 +1,2 @@
+add_executable(lightningdb_bench demo_bench.cpp)
+target_link_libraries(lightningdb_bench PRIVATE benchmark::benchmark)

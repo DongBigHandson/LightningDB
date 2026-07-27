@@ -1,0 +1,30 @@
+# Build artifacts
+build/
+out/
+
+# IDE
+.vs/
+.vscode/
+.cache/
+*.user
+
+# Compiled
+*.exe
+*.obj
+*.pdb
+*.lib
+*.dll
+*.so
+*.dylib
+
+# Python
+__pycache__/
+*.pyc
+
+# CUDA profiler
+*.nsys-rep
+*.qdrep
+*.qdstrm
+
+# Logs
+*.log
