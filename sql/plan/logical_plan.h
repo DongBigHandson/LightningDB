@@ -55,6 +55,9 @@ struct Expr {
 
     // 序列化为可读字符串（用于调试和测试断言）
     std::string to_string() const;
+
+    // 深拷贝（Executor 复制计划中的表达式时使用，因为 LogicalPlanNode 是 const 引用）
+    std::unique_ptr<Expr> clone() const;
 };
 
 // 逻辑计划节点：查询计划树的一个节点

@@ -42,6 +42,19 @@ std::string Expr::to_string() const {
     return "<unknown>";
 }
 
+// Expr::clone —— 深拷贝表达式 AST（含所有子表达式）
+std::unique_ptr<Expr> Expr::clone() const {
+    auto c = std::make_unique<Expr>(kind);
+    c->name = name;
+    c->int_val = int_val;
+    c->float_val = float_val;
+    c->str_val = str_val;
+    for (const auto& child : children) {
+        c->children.push_back(child->clone());
+    }
+    return c;
+}
+
 // LogicalPlanNode::to_string —— 把计划树转成带缩进的树形文本
 // 例：
 //   PROJECT(id)

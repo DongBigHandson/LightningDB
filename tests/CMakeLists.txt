@@ -26,3 +26,13 @@ target_link_libraries(lightningdb_sql_test PRIVATE
     lightningdb_sql
 )
 gtest_discover_tests(lightningdb_sql_test)
+
+# M4 执行引擎测试（链接 lightningdb_executor）
+add_executable(lightningdb_executor_test
+    test_executor.cpp
+)
+target_link_libraries(lightningdb_executor_test PRIVATE
+    gtest_main
+    lightningdb_executor
+)
+gtest_discover_tests(lightningdb_executor_test)
