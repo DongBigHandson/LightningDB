@@ -24,6 +24,9 @@ results/*.json
 results/*.nsys-rep
 results/*.qdrep
 
+# TPC-H 生成的数据文件（M10）
+data/
+
 # 临时
 *.tmp
 *.bak

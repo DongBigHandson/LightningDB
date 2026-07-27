@@ -16,3 +16,10 @@ if(USE_GPU)
         lightningdb_executor
     )
 endif()
+
+# M10 TPC-H benchmark（CPU + GPU 对比，总是编译）
+# USE_GPU=ON 时跑 CPU vs GPU 对比；USE_GPU=OFF 时只跑 CPU
+add_executable(tpch_bench tpch_bench.cpp)
+target_link_libraries(tpch_bench PRIVATE lightningdb_executor)
+target_include_directories(tpch_bench PRIVATE ${PROJECT_SOURCE_DIR})
+

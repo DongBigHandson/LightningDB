@@ -1,0 +1,50 @@
+﻿============================================================
+LightningDB TPC-H Benchmark (M10)
+============================================================
+Scale factor: 0.5
+  customer: 50000 rows
+  orders:   500000 rows
+  lineitem: 2000000 rows
+Repetitions: 3 (take min, +1 warmup)
+GPU: enabled
+============================================================
+
+Generating data... done (102 ms)
+
+--- Q1: SCAN + AGG (lineitem GROUP BY l_linestatus)
+    SQL: SELECT l_linestatus, SUM(l_quantity), COUNT(*) FROM lineitem GROUP BY l_linestatus
+    [CPU] running... 15 ms (2 rows)
+    [GPU] running... 140 ms (2 rows)
+
+--- Q3: JOIN + AGG (customer JOIN orders GROUP BY c_nationkey)
+    SQL: SELECT c_nationkey, SUM(o_totalprice), COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY c_nationkey
+    [CPU] running... 111 ms (25 rows)
+    [GPU] running... 145 ms (25 rows)
+
+--- Q5: JOIN large-scale (orders JOIN lineitem)
+    SQL: SELECT * FROM orders JOIN lineitem ON o_orderkey = l_orderkey
+    [CPU] running... 607 ms (2000000 rows)
+    [GPU] running... 448 ms (2000000 rows)
+
+--- Q8: JOIN + FILTER heavy (o_totalprice > 9000, ~10%)
+    SQL: SELECT * FROM customer JOIN orders ON c_custkey = o_custkey WHERE o_totalprice > 9000
+    [CPU] running... 168 ms (50668 rows)
+    [GPU] running... 142 ms (50668 rows)
+
+--- Q10: JOIN + FILTER light + PROJECT (o_totalprice > 1000, ~90%)
+    SQL: SELECT c_custkey, o_totalprice FROM customer JOIN orders ON c_custkey = o_custkey WHERE o_totalprice > 1000
+    [CPU] running... 223 ms (454607 rows)
+    [GPU] running... 202 ms (454607 rows)
+
+============================================================
+Summary
+============================================================
+Query  Description                                      CPU(ms)    GPU(ms)    Speedup
+-----  -----------                                      -------    -------    -------
+Q1     SCAN + AGG (lineitem GROUP BY l_linestatus)           15        140      0.11x
+Q3     JOIN + AGG (customer JOIN orders GROUP BY c_n        111        145      0.77x
+Q5     JOIN large-scale (orders JOIN lineitem)              607        448      1.35x
+Q8     JOIN + FILTER heavy (o_totalprice > 9000, ~10        168        142      1.18x
+Q10    JOIN + FILTER light + PROJECT (o_totalprice >        223        202      1.10x
+
+Raw results written to: results/tpch_bench_raw.txt

@@ -48,6 +48,11 @@ public:
     void set_force_gpu(bool force) { force_gpu_ = force; }
     bool get_force_gpu() const { return force_gpu_; }
 
+    // GUC: 强制使用 CPU（M10 新增，用于 benchmark 对比）
+    // 优先级高于 force_gpu：force_cpu=true 时一律走 CPU 路径。
+    void set_force_cpu(bool force) { force_cpu_ = force; }
+    bool get_force_cpu() const { return force_cpu_; }
+
     // 上次执行的成本估算结果（含 prefer_gpu / join_swapped / reason）
     const CostEstimate& last_cost_estimate() const { return last_estimate_; }
     // 上次执行是否实际使用了 GPU 算子
@@ -57,6 +62,7 @@ private:
     Catalog* catalog_;
     CostModel cost_model_;
     bool force_gpu_ = false;          // GUC: force_gpu
+    bool force_cpu_ = false;          // GUC: force_cpu（M10 新增，benchmark 用）
     CostEstimate last_estimate_;      // 上次执行的 cost 估算结果
     bool last_used_gpu_ = false;      // 上次执行是否实际用了 GPU
 

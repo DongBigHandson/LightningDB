@@ -1,0 +1,29 @@
+LightningDB TPC-H Benchmark
+sf=0.500000 reps=3
+customer=50000 orders=500000 lineitem=2000000
+
+Q1 | SCAN + AGG (lineitem GROUP BY l_linestatus)
+  SQL: SELECT l_linestatus, SUM(l_quantity), COUNT(*) FROM lineitem GROUP BY l_linestatus
+  CPU: OK ms=15 rows=2
+  GPU: OK ms=140 rows=2
+
+Q3 | JOIN + AGG (customer JOIN orders GROUP BY c_nationkey)
+  SQL: SELECT c_nationkey, SUM(o_totalprice), COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY c_nationkey
+  CPU: OK ms=111 rows=25
+  GPU: OK ms=145 rows=25
+
+Q5 | JOIN large-scale (orders JOIN lineitem)
+  SQL: SELECT * FROM orders JOIN lineitem ON o_orderkey = l_orderkey
+  CPU: OK ms=607 rows=2000000
+  GPU: OK ms=448 rows=2000000
+
+Q8 | JOIN + FILTER heavy (o_totalprice > 9000, ~10%)
+  SQL: SELECT * FROM customer JOIN orders ON c_custkey = o_custkey WHERE o_totalprice > 9000
+  CPU: OK ms=168 rows=50668
+  GPU: OK ms=142 rows=50668
+
+Q10 | JOIN + FILTER light + PROJECT (o_totalprice > 1000, ~90%)
+  SQL: SELECT c_custkey, o_totalprice FROM customer JOIN orders ON c_custkey = o_custkey WHERE o_totalprice > 1000
+  CPU: OK ms=223 rows=454607
+  GPU: OK ms=202 rows=454607
+

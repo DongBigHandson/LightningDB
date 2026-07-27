@@ -62,8 +62,8 @@ std::unique_ptr<Operator> Executor::build_operator_with_optimization(
     // join_swapped 由 build_operator 在 JOIN 节点处设置，先重置
     last_estimate_.join_swapped = false;
 
-    // 2. 决定 use_gpu：force_gpu 优先，否则按 cost model 建议
-    bool want_gpu = force_gpu_ || last_estimate_.prefer_gpu;
+    // 2. 决定 use_gpu：force_cpu 优先级最高；其次 force_gpu；最后按 cost model 建议
+    bool want_gpu = !force_cpu_ && (force_gpu_ || last_estimate_.prefer_gpu);
 #ifdef LIGHTNINGDB_USE_GPU
     bool use_gpu = want_gpu;
 #else
