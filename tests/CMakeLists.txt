@@ -9,6 +9,7 @@ add_executable(lightningdb_storage_test
     test_column.cpp
     test_table.cpp
     test_catalog.cpp
+    test_m2_integration.cpp
 )
 target_link_libraries(lightningdb_storage_test PRIVATE
     gtest_main
