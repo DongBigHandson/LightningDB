@@ -22,7 +22,9 @@ if(MSVC)
     set(CMAKE_CXX_FLAGS_RELEASE "/O2 /EHsc")
     set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
     # Use UTF-8 source/execution charset to avoid Chinese-comment warnings.
-    add_compile_options(/utf-8)
+    # /utf-8 is an MSVC host-compiler flag; restrict to CXX so nvcc doesn't
+    # choke on it (nvcc would need -Xcompiler "/utf-8" instead).
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 else()
     add_compile_options(-O3)
 endif()
@@ -48,7 +50,7 @@ include(FetchContent)
 FetchContent_Declare(
     googletest
     GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG        release-1.14.0
+    GIT_TAG        v1.14.0
 )
 # On Windows / MSVC we need to force shared CRT to match gtest.
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
