@@ -16,3 +16,13 @@ target_link_libraries(lightningdb_storage_test PRIVATE
     lightningdb_storage
 )
 gtest_discover_tests(lightningdb_storage_test)
+
+# M3 SQL 解析器测试（纯 C++，链接 lightningdb_sql）
+add_executable(lightningdb_sql_test
+    test_sql_parser.cpp
+)
+target_link_libraries(lightningdb_sql_test PRIVATE
+    gtest_main
+    lightningdb_sql
+)
+gtest_discover_tests(lightningdb_sql_test)
