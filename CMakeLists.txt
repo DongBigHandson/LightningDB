@@ -73,6 +73,10 @@ FetchContent_MakeAvailable(googlebenchmark)
 # ---------------------------------------------------------------------------
 option(USE_GPU "Enable GPU operators (self-written CUDA kernels)" OFF)
 
+# M7 V2 shared memory 优化开关：仅在 USE_GPU=ON 时生效。
+# ON 时 GpuHashJoin 使用 V2（shared memory 优化），OFF 时使用 V1（global memory）。
+option(USE_V2_SHARED_MEM "Enable V2 shared memory optimization for GPU Hash Join" OFF)
+
 # ---------------------------------------------------------------------------
 # Storage library (M2: columnar storage)
 # ---------------------------------------------------------------------------

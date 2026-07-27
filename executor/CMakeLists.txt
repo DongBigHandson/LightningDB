@@ -16,6 +16,8 @@ if(USE_GPU)
     list(APPEND EXECUTOR_SOURCES
         scan/gpu_scan_operator.cu
         filter/gpu_filter_operator.cu
+        join/gpu_hash_join_v1.cu
+        join/gpu_hash_join_v2.cu
     )
 endif()
 
@@ -36,6 +38,10 @@ target_link_libraries(lightningdb_executor PUBLIC
 if(USE_GPU)
     target_link_libraries(lightningdb_executor PUBLIC lightningdb_gpu)
     target_compile_definitions(lightningdb_executor PUBLIC LIGHTNINGDB_USE_GPU)
+    # M7: V2 shared memory 优化
+    if(USE_V2_SHARED_MEM)
+        target_compile_definitions(lightningdb_executor PUBLIC LIGHTNINGDB_USE_V2_SHARED_MEM)
+    endif()
 endif()
 
 target_compile_features(lightningdb_executor PUBLIC cxx_std_17)

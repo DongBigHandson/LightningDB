@@ -1,0 +1,41 @@
+# M7 GPU Hash Join Benchmark Raw Data
+# Date: 2026-07-27
+# Hardware: RTX 5060 Ti 16GB, SM 12.0 (Blackwell)
+# Build: USE_GPU=ON, USE_V2_SHARED_MEM=ON, CMAKE_CUDA_ARCHITECTURES=75 (cache)
+# Command: gpu_join_bench.exe --benchmark_min_time=1 --benchmark_repetitions=3
+#
+# Test results from lightningdb_gpu_join_test.exe (all 7 tests passed):
+#   V1CorrectnessInner: OK (77 ms)
+#   V1OneToMany: OK
+#   V1LeftJoin: OK
+#   V1OneMillionRows: OK (57 ms) — V1 1M x 1K
+#   V2VsV1Performance: OK — V1: 55 ms, V2: 53 ms (1M x 1K)
+#   V2CorrectnessMatchesV1: OK
+#   V1ViaSqlExecutor: OK
+#
+# Benchmark results (mean of 3 repetitions, real_time):
+#
+# | Data Scale  | CPU (ms) | V1 (ms) | V2 (ms) |
+# |-------------|----------|---------|---------|
+# | 1M x 1K     | 29.7     | 39.2    | 39.0    |
+# | 1M x 10K    | 44.4     | 40.8    | 40.0    |
+# | 10M x 1K    | 255      | 357     | 423     |
+# | 10M x 10K   | 365      | 416     | 401     |
+#
+# Raw benchmark output:
+
+Benchmark                                                 Time             CPU   Iterations
+BM_CpuHashJoin/1000000/1000/real_time_mean             29.7 ms         29.6 ms
+BM_CpuHashJoin/1000000/10000/real_time_mean            44.4 ms         44.4 ms
+BM_CpuHashJoin/10000000/1000/real_time_mean             255 ms          254 ms
+BM_CpuHashJoin/10000000/10000/real_time_mean            365 ms          362 ms
+
+BM_GpuHashJoinV1/1000000/1000/real_time_mean            39.2 ms         37.9 ms
+BM_GpuHashJoinV1/1000000/10000/real_time_mean           40.8 ms         39.3 ms
+BM_GpuHashJoinV1/10000000/1000/real_time_mean           357 ms          345 ms
+BM_GpuHashJoinV1/10000000/10000/real_time_mean          416 ms          392 ms
+
+BM_GpuHashJoinV2/1000000/1000/real_time_mean            39.0 ms         37.1 ms
+BM_GpuHashJoinV2/1000000/10000/real_time_mean           40.0 ms         39.1 ms
+BM_GpuHashJoinV2/10000000/1000/real_time_mean           423 ms          398 ms
+BM_GpuHashJoinV2/10000000/10000/real_time_mean          401 ms          373 ms

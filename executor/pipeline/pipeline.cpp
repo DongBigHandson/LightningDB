@@ -10,6 +10,13 @@
 #include "sql/parser/sql_parser.h"
 #include "storage/table/schema.h"
 
+#ifdef LIGHTNINGDB_USE_GPU
+#include "executor/join/gpu_hash_join_v1.h"
+#ifdef LIGHTNINGDB_USE_V2_SHARED_MEM
+#include "executor/join/gpu_hash_join_v2.h"
+#endif
+#endif
+
 namespace lightningdb {
 
 Pipeline::Pipeline(std::unique_ptr<Operator> root) : root_(std::move(root)) {}
@@ -81,7 +88,7 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
         case LogicalOpType::AGGREGATE:
             throw std::runtime_error("not supported in M4: GROUP BY / aggregate");
         case LogicalOpType::JOIN: {
-            // M6: 构建 HashJoinOperator
+            // M6/M7: 构建 HashJoinOperator
             // left = 探测侧（SQL 左表），right = 构建侧（SQL 右表）
             auto left = build_operator(*plan.children[0]);
             auto right = build_operator(*plan.children[1]);
@@ -118,10 +125,26 @@ std::unique_ptr<Operator> Executor::build_operator(const LogicalPlanNode& plan) 
             }
             Schema out_schema(std::move(out_cols));
 
+#ifdef LIGHTNINGDB_USE_GPU
+            // M7: GPU Hash Join
+#ifdef LIGHTNINGDB_USE_V2_SHARED_MEM
+            return std::make_unique<GpuHashJoinV2>(
+                std::move(left), std::move(right),
+                std::move(left_key), std::move(right_key),
+                plan.join_type, std::move(out_schema));
+#else
+            return std::make_unique<GpuHashJoinV1>(
+                std::move(left), std::move(right),
+                std::move(left_key), std::move(right_key),
+                plan.join_type, std::move(out_schema));
+#endif
+#else
+            // M6: CPU Hash Join
             return std::make_unique<HashJoinOperator>(
                 std::move(left), std::move(right),
                 std::move(left_key), std::move(right_key),
                 plan.join_type, std::move(out_schema));
+#endif
         }
         case LogicalOpType::SORT:
             throw std::runtime_error("not supported in M4: ORDER BY");

@@ -1,0 +1,391 @@
+#include "executor/join/gpu_hash_join_v1.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+#include <cuda_runtime.h>
+
+#include "gpu/kernels/hash_join_common.cuh"
+#include "gpu/memory/gpu_buffer.cuh"
+#include "gpu/memory/gpu_column.cuh"
+#include "storage/column/column.h"
+#include "storage/table/schema.h"
+
+namespace lightningdb {
+
+namespace {
+
+// 匿名命名空间内的辅助函数，与 CPU 版本保持一致风格
+
+// 从列读取 int64（按列类型转换，STRING 抛错）
+int64_t column_as_int(const Column* col, size_t row) {
+    switch (col->type()) {
+        case TypeId::INT32:  return static_cast<int64_t>(static_cast<const Int32Column*>(col)->get(row));
+        case TypeId::INT64:  return static_cast<const Int64Column*>(col)->get(row);
+        case TypeId::FLOAT:  return static_cast<int64_t>(static_cast<const FloatColumn*>(col)->get(row));
+        case TypeId::DOUBLE: return static_cast<int64_t>(static_cast<const DoubleColumn*>(col)->get(row));
+        case TypeId::STRING:
+            throw std::runtime_error("GpuHashJoinV1: STRING column cannot be used as join key");
+    }
+    throw std::runtime_error("column_as_int: unknown type");
+}
+
+// 把 src 列第 row 行的值追加到 dst 列
+void copy_value(Column& dst, const Column* src, size_t row) {
+    switch (src->type()) {
+        case TypeId::INT32:
+            static_cast<Int32Column&>(dst).append(static_cast<const Int32Column*>(src)->get(row));
+            break;
+        case TypeId::INT64:
+            static_cast<Int64Column&>(dst).append(static_cast<const Int64Column*>(src)->get(row));
+            break;
+        case TypeId::FLOAT:
+            static_cast<FloatColumn&>(dst).append(static_cast<const FloatColumn*>(src)->get(row));
+            break;
+        case TypeId::DOUBLE:
+            static_cast<DoubleColumn&>(dst).append(static_cast<const DoubleColumn*>(src)->get(row));
+            break;
+        case TypeId::STRING:
+            static_cast<StringColumn&>(dst).append(static_cast<const StringColumn*>(src)->get_value(row));
+            break;
+    }
+}
+
+// 向 dst 列追加一个 NULL sentinel 值
+void append_null(Column& dst) {
+    switch (dst.type()) {
+        case TypeId::INT32:
+            static_cast<Int32Column&>(dst).append(std::numeric_limits<int32_t>::min());
+            break;
+        case TypeId::INT64:
+            static_cast<Int64Column&>(dst).append(std::numeric_limits<int64_t>::min());
+            break;
+        case TypeId::FLOAT:
+            static_cast<FloatColumn&>(dst).append(std::numeric_limits<float>::quiet_NaN());
+            break;
+        case TypeId::DOUBLE:
+            static_cast<DoubleColumn&>(dst).append(std::numeric_limits<double>::quiet_NaN());
+            break;
+        case TypeId::STRING:
+            static_cast<StringColumn&>(dst).append(std::string{});
+            break;
+    }
+}
+
+}  // namespace
+
+// ===================== 构造与 Build 阶段 =====================
+
+GpuHashJoinV1::GpuHashJoinV1(std::unique_ptr<Operator> left,
+                             std::unique_ptr<Operator> right,
+                             std::string left_key,
+                             std::string right_key,
+                             std::string join_type,
+                             Schema output_schema)
+    : left_(std::move(left)),
+      right_(std::move(right)),
+      left_key_(std::move(left_key)),
+      right_key_(std::move(right_key)),
+      join_type_(std::move(join_type)),
+      output_schema_(std::move(output_schema)) {}
+
+void GpuHashJoinV1::build_phase() {
+    // 1. 从 right child 拉取所有 batch 到 CPU
+    size_t total_rows = 0;
+    while (true) {
+        Batch b = right_->next();
+        if (b.empty()) break;
+
+        int key_idx = b.schema.find_column(right_key_);
+        if (key_idx < 0) {
+            throw std::runtime_error("GpuHashJoinV1: right key column not found: " + right_key_);
+        }
+        right_row_offsets_.push_back(total_rows);
+        total_rows += b.num_rows;
+        right_batches_.push_back(std::move(b));
+    }
+
+    num_build_ = total_rows;
+    if (num_build_ == 0) {
+        build_done_ = true;
+        return;
+    }
+
+    // 2. 提取所有 build key，flatten 成 int64 数组
+    build_keys_.reserve(num_build_);
+    for (const auto& b : right_batches_) {
+        int key_idx = b.schema.find_column(right_key_);
+        for (size_t i = 0; i < b.num_rows; i++) {
+            int64_t key = column_as_int(b.columns[key_idx], i);
+            build_keys_.push_back(key);
+        }
+    }
+
+    // 3. 拷贝 build_keys 到 GPU
+    GpuBuffer<int64_t> dev_build_keys(num_build_);
+    dev_build_keys.copy_from_host(build_keys_.data(), num_build_);
+
+    // 4. 分配 hash table（num_slots = num_build * 2，50% 负载因子）
+    num_slots_ = num_build_ * 2;
+    if (num_slots_ < 2) num_slots_ = 2;
+
+    std::vector<HashSlot> host_slots(num_slots_);
+    for (auto& s : host_slots) {
+        s.key = kEmptyKey;
+        s.head = -1;
+    }
+    cudaMalloc(&dev_slots_, num_slots_ * sizeof(HashSlot));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_slots_, host_slots.data(),
+              num_slots_ * sizeof(HashSlot), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 5. 分配 build_next 数组并初始化为 -1
+    std::vector<int32_t> host_build_next(num_build_, -1);
+    cudaMalloc(&dev_build_next_, num_build_ * sizeof(int32_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_build_next_, host_build_next.data(),
+              num_build_ * sizeof(int32_t), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 6. 启动 build kernel
+    int block_size = 256;
+    size_t grid = (num_build_ + block_size - 1) / block_size;
+    build_hash_table_kernel<<<grid, block_size>>>(
+        dev_build_keys.data(), num_build_,
+        static_cast<HashSlot*>(dev_slots_),
+        static_cast<int32_t*>(dev_build_next_),
+        num_slots_);
+    cudaDeviceSynchronize();
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    build_done_ = true;
+}
+
+// 从 Column 提取 int64 数组
+std::vector<int64_t> GpuHashJoinV1::extract_int64_keys(const Batch& batch,
+                                                       const std::string& key_name) {
+    int key_idx = batch.schema.find_column(key_name);
+    if (key_idx < 0) {
+        throw std::runtime_error("GpuHashJoinV1: key column not found: " + key_name);
+    }
+    std::vector<int64_t> keys(batch.num_rows);
+    for (size_t i = 0; i < batch.num_rows; i++) {
+        keys[i] = column_as_int(batch.columns[key_idx], i);
+    }
+    return keys;
+}
+
+// 把 right_idx 映射到 (batch_idx, local_row)
+void GpuHashJoinV1::map_right_idx(int64_t right_idx, size_t& batch_idx, size_t& local_row) const {
+    size_t idx = static_cast<size_t>(right_idx);
+    batch_idx = right_row_offsets_.size() - 1;
+    for (size_t i = 0; i + 1 < right_row_offsets_.size(); i++) {
+        if (idx >= right_row_offsets_[i] && idx < right_row_offsets_[i + 1]) {
+            batch_idx = i;
+            break;
+        }
+    }
+    if (idx >= right_row_offsets_.back()) {
+        batch_idx = right_row_offsets_.size() - 1;
+    }
+    local_row = idx - right_row_offsets_[batch_idx];
+}
+
+void GpuHashJoinV1::free_gpu_resources() {
+    if (dev_slots_) {
+        cudaFree(dev_slots_);
+        dev_slots_ = nullptr;
+    }
+    if (dev_build_next_) {
+        cudaFree(dev_build_next_);
+        dev_build_next_ = nullptr;
+    }
+    num_slots_ = 0;
+    num_build_ = 0;
+}
+
+// ===================== Probe 阶段 =====================
+
+Batch GpuHashJoinV1::next() {
+    // 首次调用：执行 build 阶段
+    if (!build_done_) {
+        build_phase();
+    }
+
+    // 输出缓冲列
+    std::vector<std::unique_ptr<Column>> output_cols;
+    for (const auto& col_def : output_schema_.columns()) {
+        output_cols.push_back(make_column(col_def.type));
+    }
+    size_t output_row_count = 0;
+
+    bool is_left_join = (join_type_ == "left");
+
+    while (true) {
+        // 缓冲区满则 flush（在外层循环顶部检查，匹配 CPU 版本模式）
+        if (output_row_count >= kOutputBatchSize) {
+            return flush_output(std::move(output_cols), output_row_count);
+        }
+
+        // 左表已读完：flush 剩余缓冲（可能为空，表示结束）
+        if (left_exhausted_) {
+            if (output_row_count > 0) {
+                return flush_output(std::move(output_cols), output_row_count);
+            }
+            return Batch();  // 真正结束
+        }
+
+        // 拉取下一批左表数据
+        Batch left_batch = left_->next();
+        if (left_batch.empty()) {
+            left_exhausted_ = true;
+            continue;
+        }
+
+        // 提取 left_key 列
+        std::vector<int64_t> probe_keys = extract_int64_keys(left_batch, left_key_);
+        size_t num_probe = probe_keys.size();
+        if (num_probe == 0) continue;
+
+        // 拷到 GPU
+        GpuBuffer<int64_t> dev_probe_keys(num_probe);
+        dev_probe_keys.copy_from_host(probe_keys.data(), num_probe);
+
+        // 分配 counter（size_t），初始化为 0
+        size_t* dev_count = nullptr;
+        cudaMalloc(&dev_count, sizeof(size_t));
+        LIGHTNINGDB_CHECK_CUDA_ERROR();
+        cudaMemsetAsync(dev_count, 0, sizeof(size_t));
+        LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+        // Pass 1: count kernel
+        int block_size = 256;
+        size_t grid = (num_probe + block_size - 1) / block_size;
+        if (is_left_join) {
+            probe_count_kernel_left<<<grid, block_size>>>(
+                dev_probe_keys.data(), num_probe,
+                static_cast<const HashSlot*>(dev_slots_),
+                static_cast<const int32_t*>(dev_build_next_),
+                num_slots_, dev_count);
+        } else {
+            probe_count_kernel_inner<<<grid, block_size>>>(
+                dev_probe_keys.data(), num_probe,
+                static_cast<const HashSlot*>(dev_slots_),
+                static_cast<const int32_t*>(dev_build_next_),
+                num_slots_, dev_count);
+        }
+        cudaDeviceSynchronize();
+        LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+        // 读回 count
+        size_t total_count = 0;
+        cudaMemcpy(&total_count, dev_count, sizeof(size_t), cudaMemcpyDeviceToHost);
+        LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+        if (total_count == 0) {
+            cudaFree(dev_count);
+            continue;  // 本批无匹配
+        }
+
+        // 分配输出 buffers
+        GpuBuffer<int64_t> dev_out_left(total_count);
+        GpuBuffer<int64_t> dev_out_right(total_count);
+
+        // 重置 counter 为 0
+        cudaMemsetAsync(dev_count, 0, sizeof(size_t));
+
+        // Pass 2: write kernel
+        if (is_left_join) {
+            probe_write_kernel_left<<<grid, block_size>>>(
+                dev_probe_keys.data(), num_probe,
+                static_cast<const HashSlot*>(dev_slots_),
+                static_cast<const int32_t*>(dev_build_next_),
+                num_slots_,
+                dev_out_left.data(), dev_out_right.data(),
+                dev_count);
+        } else {
+            probe_write_kernel_inner<<<grid, block_size>>>(
+                dev_probe_keys.data(), num_probe,
+                static_cast<const HashSlot*>(dev_slots_),
+                static_cast<const int32_t*>(dev_build_next_),
+                num_slots_,
+                dev_out_left.data(), dev_out_right.data(),
+                dev_count);
+        }
+        cudaDeviceSynchronize();
+        LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+        // 拷回 host
+        std::vector<int64_t> host_left_idx(total_count);
+        std::vector<int64_t> host_right_idx(total_count);
+        dev_out_left.copy_to_host(host_left_idx.data());
+        dev_out_right.copy_to_host(host_right_idx.data());
+        cudaFree(dev_count);
+
+        // 组装输出列：把所有匹配的行追加到 output_cols
+        // 不在内部循环里 flush，匹配 CPU 版本行为（一个 left batch 的所有匹配
+        // 一次性输出，下一个 left batch 再继续累积；若超过 kOutputBatchSize
+        // 会在下一轮外层 while 顶部检查并 flush）
+        for (size_t p = 0; p < total_count; p++) {
+            int64_t left_idx = host_left_idx[p];
+            int64_t right_idx = host_right_idx[p];
+
+            // 左表列
+            size_t out_col = 0;
+            for (size_t c = 0; c < left_batch.columns.size(); c++) {
+                copy_value(*output_cols[out_col], left_batch.columns[c],
+                          static_cast<size_t>(left_idx));
+                out_col++;
+            }
+            // 右表列
+            if (right_idx == kNullRight) {
+                // LEFT JOIN 未命中
+                for (size_t c = left_batch.columns.size(); c < output_cols.size(); c++) {
+                    append_null(*output_cols[out_col]);
+                    out_col++;
+                }
+            } else {
+                size_t batch_idx, local_row;
+                map_right_idx(right_idx, batch_idx, local_row);
+                const Batch& rb = right_batches_[batch_idx];
+                for (size_t c = 0; c < rb.columns.size(); c++) {
+                    copy_value(*output_cols[out_col], rb.columns[c], local_row);
+                    out_col++;
+                }
+            }
+            output_row_count++;
+        }
+        // 本 left batch 处理完毕，回到外层 while 顶部
+        // 若 output_row_count >= kOutputBatchSize，下一次迭代会 flush
+    }
+}
+
+Batch GpuHashJoinV1::flush_output(std::vector<std::unique_ptr<Column>> output_cols,
+                                  size_t output_row_count) {
+    Batch out;
+    out.num_rows = output_row_count;
+    out.schema = output_schema_;
+    out.columns.reserve(output_cols.size());
+    for (auto& col : output_cols) {
+        out.columns.push_back(col.get());
+    }
+    out.owned = std::move(output_cols);
+    return out;
+}
+
+void GpuHashJoinV1::reset() {
+    left_->reset();
+    right_->reset();
+    right_batches_.clear();
+    build_keys_.clear();
+    right_row_offsets_.clear();
+    free_gpu_resources();
+    build_done_ = false;
+    left_exhausted_ = false;
+}
+
+}  // namespace lightningdb

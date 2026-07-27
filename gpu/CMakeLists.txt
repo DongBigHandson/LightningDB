@@ -4,6 +4,7 @@
 
 add_library(lightningdb_gpu STATIC
     memory/gpu_column.cu
+    kernels/hash_join_common.cu
 )
 
 # 头文件包含路径设为项目根目录

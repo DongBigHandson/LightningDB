@@ -8,4 +8,11 @@ if(USE_GPU)
         benchmark::benchmark
         lightningdb_executor
     )
+
+    # M7 GPU Hash Join benchmark
+    add_executable(gpu_join_bench gpu_join_bench.cpp)
+    target_link_libraries(gpu_join_bench PRIVATE
+        benchmark::benchmark
+        lightningdb_executor
+    )
 endif()
