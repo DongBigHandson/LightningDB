@@ -7,6 +7,7 @@ gtest_discover_tests(lightningdb_test)
 # M2 列式存储测试（纯 C++，链接 lightningdb_storage）
 add_executable(lightningdb_storage_test
     test_column.cpp
+    test_table.cpp
 )
 target_link_libraries(lightningdb_storage_test PRIVATE
     gtest_main
