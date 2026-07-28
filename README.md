@@ -266,7 +266,6 @@ LightningDB/
 - [M7 GPU Hash Join 优化对比](docs/join-optimization.md) — V1 基础版 vs V2 共享内存优化
 - [M10 性能分析报告](docs/performance-analysis.md) — 各算子瓶颈分析 + 优化方向
 - [TPC-H Benchmark 结果](results/tpch_results.md) — 5 个简化查询 CPU vs GPU 对比
-- [技术博客草稿](docs/blog-draft.md) — "从零实现 GPU 加速数据库的 6 个月"
 - [对比测试报告](comparison/report.md) — vs MySQL / DuckDB 完整测试报告 + 优化历程
 
 ## 里程碑
