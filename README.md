@@ -80,27 +80,32 @@ Charts: [vs MySQL/DuckDB](comparison/results/vs_mysql_chart.png) · [GPU speedup
 
 ## Quick Start
 
-### 编译
+### Build
 
 ```powershell
-cd d:\Code\CPP\Database\LightningDB
+# Clone
+git clone https://github.com/DongBigHandson/LightningDB.git
+cd LightningDB
 
+# Configure (Windows + MSVC + CUDA)
+# Adjust the CUDA path to match your installation.
 cmake -B build -S . -G "Visual Studio 17 2022" -A x64 ^
   -T "version=14.44,cuda=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0" ^
   -DUSE_GPU=ON -DUSE_V2_SHARED_MEM=ON
 
+# Build
 cmake --build build --config Release
 ```
 
-> 不带 `-DUSE_GPU=ON` 时只编译 CPU 算子（默认），可在无 GPU 环境下运行 CPU 测试。
+> Without `-DUSE_GPU=ON`, only CPU operators are compiled (default), so the project can be built and tested on machines without an NVIDIA GPU.
 
-### 跑测试
+### Run tests
 
 ```powershell
 ctest --test-dir build --build-config Release --output-on-failure
 ```
 
-或单独跑某个测试套件：
+Or run an individual test suite:
 
 ```powershell
 .\build\bin\Release\lightningdb_storage_test.exe
@@ -109,26 +114,26 @@ ctest --test-dir build --build-config Release --output-on-failure
 .\build\bin\Release\lightningdb_join_test.exe
 .\build\bin\Release\lightningdb_agg_test.exe
 .\build\bin\Release\lightningdb_optimizer_test.exe
-.\build\bin\Release\lightningdb_gpu_test.exe       # 需 USE_GPU=ON
-.\build\bin\Release\lightningdb_gpu_join_test.exe  # 需 USE_GPU=ON
+.\build\bin\Release\lightningdb_gpu_test.exe       # requires USE_GPU=ON
+.\build\bin\Release\lightningdb_gpu_join_test.exe  # requires USE_GPU=ON
 ```
 
-### 跑 TPC-H Benchmark
+### Run TPC-H benchmark
 
 ```powershell
-# sf=0.5 数据集（customer 50K / orders 500K / lineitem 2M），3 次重复
+# sf=0.5 dataset (customer 50K / orders 500K / lineitem 2M), 3 repetitions
 .\build\bin\Release\tpch_bench.exe 0.5 3
 
-# 小数据量快速验证
+# Quick smoke test with a tiny dataset
 .\build\bin\Release\tpch_bench.exe 0.05 1
 ```
 
-数据由内置合成生成器产生（`tools/tpch_data.h`），无需 TPC-H dbgen。详见 [results/tpch_results.md](results/tpch_results.md)。
+Data is produced by a built-in synthetic generator (`tools/tpch_data.h`); no TPC-H dbgen required. See [results/tpch_results.md](results/tpch_results.md).
 
-### 跑单算子 Benchmark
+### Run single-operator benchmarks
 
 ```powershell
-.\build\bin\Release\gpu_filter_bench.exe   # 1M/10M/100M 行 Filter
+.\build\bin\Release\gpu_filter_bench.exe   # 1M/10M/100M row Filter
 .\build\bin\Release\gpu_join_bench.exe     # GPU Hash Join V1 vs V2
 ```
 
@@ -210,7 +215,7 @@ Bye!
 
 ## Benchmark 结果摘要
 
-### 单算子
+### Single operator
 
 | 算子 | 数据规模 | CPU | GPU | Speedup |
 |------|----------|-----|-----|---------|
@@ -219,7 +224,7 @@ Bye!
 | Aggregation | 1M 行 (1000 groups) | ~300ms | 25ms | **~12x** |
 | Hash Join V2 | 1M×10K | 44.4ms | 40.0ms | **1.11x** |
 
-### TPC-H 查询（sf=0.5）
+### TPC-H queries (sf=0.5)
 
 | 查询 | 算子组合 | CPU | GPU | Speedup |
 |------|----------|-----|-----|---------|
