@@ -23,3 +23,8 @@ add_executable(tpch_bench tpch_bench.cpp)
 target_link_libraries(tpch_bench PRIVATE lightningdb_executor)
 target_include_directories(tpch_bench PRIVATE ${PROJECT_SOURCE_DIR})
 
+# M11 对比测试 benchmark（与 MySQL/DuckDB 对比，总是编译）
+add_executable(comparison_bench comparison_bench.cpp)
+target_link_libraries(comparison_bench PRIVATE lightningdb_executor)
+target_include_directories(comparison_bench PRIVATE ${PROJECT_SOURCE_DIR})
+

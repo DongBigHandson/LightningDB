@@ -7,7 +7,7 @@ namespace lightningdb {
 
 GpuColumn::~GpuColumn() {
     if (data_) {
-        cudaFree(data_);
+        GpuMemoryPool::instance().deallocate(data_);
     }
 }
 
@@ -21,7 +21,7 @@ GpuColumn::GpuColumn(GpuColumn&& other) noexcept
 
 GpuColumn& GpuColumn::operator=(GpuColumn&& other) noexcept {
     if (this != &other) {
-        if (data_) cudaFree(data_);
+        if (data_) GpuMemoryPool::instance().deallocate(data_);
         type_ = other.type_;
         size_ = other.size_;
         byte_size_ = other.byte_size_;
@@ -35,8 +35,7 @@ GpuColumn& GpuColumn::operator=(GpuColumn&& other) noexcept {
 
 void GpuColumn::allocate(TypeId type, size_t num_elements) {
     if (data_) {
-        cudaFree(data_);
-        LIGHTNINGDB_CHECK_CUDA_ERROR();
+        GpuMemoryPool::instance().deallocate(data_);
         data_ = nullptr;
     }
     type_ = type;
@@ -46,8 +45,7 @@ void GpuColumn::allocate(TypeId type, size_t num_elements) {
         throw std::runtime_error("GpuColumn::allocate: variable-length type not supported");
     }
     byte_size_ = num_elements * elem_size;
-    cudaMalloc(&data_, byte_size_);
-    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    data_ = GpuMemoryPool::instance().allocate(byte_size_);
 }
 
 GpuColumn GpuColumn::from_column(const Column* col) {

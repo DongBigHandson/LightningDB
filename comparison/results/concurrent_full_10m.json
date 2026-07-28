@@ -1,0 +1,14 @@
+{
+  "mode": "concurrent-full",
+  "scale": 10000000,
+  "reps": 5,
+  "concurrent_queries": 4,
+  "concurrent": {
+    "q1_serial_ms": 35.23,
+    "q1_concurrent_ms": 31.49,
+    "q1_speedup": 1.1188,
+    "q3_serial_ms": 107.80,
+    "q3_concurrent_ms": 65.40,
+    "q3_speedup": 1.6484
+  }
+}

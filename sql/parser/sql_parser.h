@@ -79,6 +79,17 @@ private:
     // 入口：解析 SELECT 语句，返回计划树根节点
     std::unique_ptr<LogicalPlanNode> parse_select();
 
+    // 入口：解析 CREATE TABLE 语句，返回 CreateTableModel 包装的计划节点
+    // 语法：CREATE TABLE name (col1 TYPE1, col2 TYPE2, ...)
+    // 支持类型：INT / BIGINT / FLOAT / DOUBLE / VARCHAR
+    std::unique_ptr<LogicalPlanNode> parse_create_table();
+
+    // 入口：解析 INSERT 语句，返回 InsertModel 包装的计划节点
+    // 语法：INSERT INTO name VALUES (v1, v2), (v3, v4), ...
+    // 值类型：整数（NUMBER 无小数点）、浮点（NUMBER 含小数点）、字符串（单引号）
+    // 暂不支持列名指定（INSERT INTO t (a,b) VALUES ...）。
+    std::unique_ptr<LogicalPlanNode> parse_insert();
+
     // 表达式层级（优先级从低到高）：
     //   parse_expr        := OR 层
     //   parse_and         := AND 层

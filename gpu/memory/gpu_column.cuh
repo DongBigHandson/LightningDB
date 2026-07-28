@@ -8,7 +8,7 @@
 namespace lightningdb {
 
 // GPU 上的列数据封装。
-// 持有一块 GPU 内存（通过 cudaMalloc 分配），记录类型和元素个数。
+// 持有一块 GPU 内存（通过 GpuMemoryPool 分配，底层 cudaMallocAsync），记录类型和元素个数。
 // 替代 cuDF column 的最简实现。
 //
 // 注意：此类的方法实现需要 CUDA 运行时 API，

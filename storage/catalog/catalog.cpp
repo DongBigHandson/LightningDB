@@ -7,6 +7,16 @@ void Catalog::add_table(std::unique_ptr<Table> table) {
     tables_[std::move(name)] = std::move(table);
 }
 
+bool Catalog::create_table(const std::string& name, const Schema& schema) {
+    // 同名表已存在则不覆盖，返回 false
+    if (tables_.find(name) != tables_.end()) {
+        return false;
+    }
+    auto table = std::make_unique<Table>(name, schema);
+    tables_[name] = std::move(table);
+    return true;
+}
+
 Table* Catalog::get_table(const std::string& name) {
     auto it = tables_.find(name);
     if (it == tables_.end()) {

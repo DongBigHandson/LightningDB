@@ -112,6 +112,20 @@ std::string LogicalPlanNode::to_string(int indent) const {
         case LogicalOpType::LIMIT:
             os << "(" << limit << ")";
             break;
+        case LogicalOpType::CREATE_TABLE: {
+            os << "(" << create_table.table_name << ") [";
+            for (size_t i = 0; i < create_table.columns.size(); i++) {
+                if (i > 0) os << ", ";
+                os << create_table.columns[i].name << " "
+                   << create_table.columns[i].type;
+            }
+            os << "]";
+            break;
+        }
+        case LogicalOpType::INSERT: {
+            os << "(" << insert.table_name << ") " << insert.rows.size() << " rows";
+            break;
+        }
     }
     os << "\n";
 

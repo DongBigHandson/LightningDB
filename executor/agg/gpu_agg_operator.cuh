@@ -47,6 +47,22 @@ private:
     Schema output_schema_;
 
     bool done_ = false;
+
+    // Task 2 (gpu-chunk-pipeline): chunk 级流式聚合方法
+    // 当 child 为 GpuScanOperator（或 Filter→Scan）且值域适合 Perfect Hash 时，
+    // 逐 chunk 流式拉取 + 双缓冲拷 GPU + kernel 累加到全局 agg_state，消除装配开销。
+    // 若不适合 chunk 流水线（值域过大/单 chunk/child 非扫描），设置 fellback_ 并返回空 Batch，
+    // 由 next() 回退到原装配路径。
+    Batch next_fused_chunk_pipelined();
+    bool chunk_pipeline_fellback_ = false;
+
+    // Task 2 (gpu-kernel-warp-optimize): Q1 标量聚合走 CUB 原语
+    // 条件：无 GROUP BY 且无 Filter（纯标量聚合，如 SELECT SUM(amount), COUNT(*) FROM orders）
+    // 逐 chunk 拷 agg col 到 GPU，用 cub::DeviceReduce::Sum/Min/Max 做 reduction，
+    // host 端累加 chunk partial。COUNT 直接累加行数，AVG = SUM/COUNT host 端计算。
+    // 若 child 非扫描或 agg 参数非列引用，设置 fellback_ 由 next() 回退原路径。
+    Batch next_scalar_cub_chunk_pipelined();
+    bool scalar_cub_fellback_ = false;
 };
 
 }  // namespace lightningdb

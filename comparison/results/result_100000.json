@@ -1,0 +1,87 @@
+{
+  "rows": 100000,
+  "reps": 5,
+  "csv_size_mb": 1.6,
+  "mysql": [
+    {
+      "name": "Q1_scalar_agg",
+      "desc": "SELECT SUM(amount), COUNT(*), AVG(amount), MIN(amount), MAX(amount) FROM orders",
+      "times_ms": [
+        66.86,
+        80.07,
+        70.81,
+        89.26,
+        86.46
+      ],
+      "median_ms": 80.07,
+      "rows": 1
+    },
+    {
+      "name": "Q2_group_by",
+      "desc": "SELECT customer_id, SUM(amount), COUNT(*) FROM orders GROUP BY customer_id",
+      "times_ms": [
+        149.28,
+        151.31,
+        150.88,
+        191.61,
+        168.96
+      ],
+      "median_ms": 151.31,
+      "rows": 9999
+    },
+    {
+      "name": "Q3_filter_agg",
+      "desc": "SELECT customer_id, SUM(amount) FROM orders WHERE amount > 5000 GROUP BY customer_id",
+      "times_ms": [
+        111.09,
+        98.55,
+        105.56,
+        102.97,
+        101.12
+      ],
+      "median_ms": 102.97,
+      "rows": 9928
+    }
+  ],
+  "duckdb": [
+    {
+      "name": "Q1_scalar_agg",
+      "desc": "SELECT SUM(amount), COUNT(*), AVG(amount), MIN(amount), MAX(amount) FROM orders",
+      "times_ms": [
+        0.89,
+        0.83,
+        0.81,
+        0.87,
+        0.96
+      ],
+      "median_ms": 0.87,
+      "rows": 1
+    },
+    {
+      "name": "Q2_group_by",
+      "desc": "SELECT customer_id, SUM(amount), COUNT(*) FROM orders GROUP BY customer_id",
+      "times_ms": [
+        13.08,
+        13.7,
+        13.99,
+        16.5,
+        16.27
+      ],
+      "median_ms": 13.99,
+      "rows": 9999
+    },
+    {
+      "name": "Q3_filter_agg",
+      "desc": "SELECT customer_id, SUM(amount) FROM orders WHERE amount > 5000 GROUP BY customer_id",
+      "times_ms": [
+        13.01,
+        13.91,
+        13.27,
+        12.13,
+        14.98
+      ],
+      "median_ms": 13.27,
+      "rows": 9928
+    }
+  ]
+}

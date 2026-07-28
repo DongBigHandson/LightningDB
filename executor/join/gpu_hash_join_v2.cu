@@ -11,6 +11,7 @@
 #include "gpu/kernels/hash_join_common.cuh"
 #include "gpu/kernels/hash_join_v2.cuh"
 #include "gpu/memory/gpu_buffer.cuh"
+#include "gpu/kernels/radix_partition_kernels.cuh"
 #include "gpu/memory/gpu_column.cuh"
 #include "storage/column/column.h"
 #include "storage/table/schema.h"
@@ -126,6 +127,15 @@ void GpuHashJoinV2::build_phase() {
     GpuBuffer<int64_t> dev_build_keys(num_build_);
     dev_build_keys.copy_from_host(build_keys_.data(), num_build_);
 
+    // Task 1: 大数据量走 Radix Partition 路径（build_size > 1M）
+    // 按 hash 高 8 位分 256 区，逐分区 Build+Probe，提升 cache 命中率
+    if (num_build_ > kRadixPartitionThreshold) {
+        use_radix_partition_ = true;
+        build_phase_radix(dev_build_keys.data());
+        build_done_ = true;
+        return;
+    }
+
     // 4. 分配 hash table
     num_slots_ = num_build_ * 2;
     if (num_slots_ < 2) num_slots_ = 2;
@@ -164,6 +174,214 @@ void GpuHashJoinV2::build_phase() {
     use_shared_memory_ = should_use_shared_memory();
 
     build_done_ = true;
+}
+
+// ===================== Task 1: Radix Partition Build 阶段 =====================
+
+void GpuHashJoinV2::build_phase_radix(const int64_t* dev_build_keys) {
+    int n = static_cast<int>(num_build_);
+    int np = kRadixNumPartitions;
+
+    // 1. build 原始行索引 0..n-1（作为 partition 的 value，后续用于 remap 回全局行号）
+    std::vector<int64_t> host_build_idx(n);
+    for (int i = 0; i < n; i++) host_build_idx[i] = i;
+    GpuBuffer<int64_t> dev_build_values(n);
+    dev_build_values.copy_from_host(host_build_idx.data(), n);
+
+    // 2. 分配分区输出 buffer
+    int64_t* d_part_keys = nullptr;
+    int64_t* d_part_idx = nullptr;
+    int* d_part_offsets = nullptr;
+    cudaMalloc(&d_part_keys, n * sizeof(int64_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMalloc(&d_part_idx, n * sizeof(int64_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMalloc(&d_part_offsets, (np + 1) * sizeof(int));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 3. radix partition：得到分区后的 keys / 原始行索引 / 分区偏移
+    host_build_offsets_ = radix_partition(
+        dev_build_keys, dev_build_values.data(), n,
+        d_part_keys, d_part_idx, d_part_offsets, np);
+
+    dev_radix_build_keys_ = d_part_keys;
+    dev_radix_build_idx_ = d_part_idx;
+    dev_radix_build_offsets_ = d_part_offsets;
+
+    // 4. 计算每分区 hash 表 slot 数 + slot 偏移（50% 负载因子，最少 2 slot）
+    host_num_slots_per_.resize(np);
+    host_slot_offsets_.assign(np + 1, 0);
+    int total_slots = 0;
+    for (int i = 0; i < np; i++) {
+        int build_size_i = host_build_offsets_[i + 1] - host_build_offsets_[i];
+        int slots_i = build_size_i * 2;
+        if (slots_i < 2) slots_i = 2;
+        host_num_slots_per_[i] = slots_i;
+        host_slot_offsets_[i] = total_slots;
+        total_slots += slots_i;
+    }
+    host_slot_offsets_[np] = total_slots;
+    radix_total_slots_ = total_slots;
+
+    // 5. 分配并初始化全局 slot 数组（所有分区连续存放）
+    std::vector<HashSlot> host_slots(total_slots);
+    for (auto& s : host_slots) { s.key = kEmptyKey; s.head = -1; }
+    cudaMalloc(&dev_part_slots_, total_slots * sizeof(HashSlot));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_part_slots_, host_slots.data(),
+               total_slots * sizeof(HashSlot), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 6. 分配并初始化 build_next 数组（所有分区连续，按 build 偏移定位）
+    std::vector<int32_t> host_build_next(n, -1);
+    cudaMalloc(&dev_part_build_next_, n * sizeof(int32_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_part_build_next_, host_build_next.data(),
+               n * sizeof(int32_t), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 7. 拷贝 slot_offsets / num_slots_per 到 device（probe kernel 需要）
+    cudaMalloc(&dev_slot_offsets_, (np + 1) * sizeof(int));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_slot_offsets_, host_slot_offsets_.data(),
+               (np + 1) * sizeof(int), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMalloc(&dev_num_slots_per_, np * sizeof(int));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemcpy(dev_num_slots_per_, host_num_slots_per_.data(),
+               np * sizeof(int), cudaMemcpyHostToDevice);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 8. 逐分区 build hash table（串行 launch，每分区一次 build_hash_table_kernel）
+    //    每个分区独立使用自己的 slot 范围和 build_next 范围
+    int block_size = 256;
+    for (int i = 0; i < np; i++) {
+        int build_size_i = host_build_offsets_[i + 1] - host_build_offsets_[i];
+        if (build_size_i <= 0) continue;
+        int num_slots_i = host_num_slots_per_[i];
+        size_t grid = (static_cast<size_t>(build_size_i) + block_size - 1) / block_size;
+        build_hash_table_kernel<<<grid, block_size>>>(
+            d_part_keys + host_build_offsets_[i],
+            static_cast<size_t>(build_size_i),
+            static_cast<HashSlot*>(dev_part_slots_) + host_slot_offsets_[i],
+            static_cast<int32_t*>(dev_part_build_next_) + host_build_offsets_[i],
+            static_cast<size_t>(num_slots_i));
+    }
+    cudaDeviceSynchronize();
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+}
+
+// ===================== Task 1: Radix Partition Probe 阶段 =====================
+
+void GpuHashJoinV2::probe_radix(const int64_t* probe_keys, size_t num_probe,
+                                 std::vector<int64_t>& out_left_idx,
+                                 std::vector<int64_t>& out_right_idx) {
+    out_left_idx.clear();
+    out_right_idx.clear();
+    if (num_probe == 0) return;
+
+    int n = static_cast<int>(num_probe);
+    int np = kRadixNumPartitions;
+    bool is_left = (join_type_ == "left");
+
+    // 1. probe 原始行索引 0..n-1（partition 后用于 remap 回 left batch 内行号）
+    std::vector<int64_t> host_probe_idx(n);
+    for (int i = 0; i < n; i++) host_probe_idx[i] = i;
+    GpuBuffer<int64_t> dev_probe_keys(n);
+    dev_probe_keys.copy_from_host(probe_keys, n);
+    GpuBuffer<int64_t> dev_probe_values(n);
+    dev_probe_values.copy_from_host(host_probe_idx.data(), n);
+
+    // 2. radix partition probe keys
+    GpuBuffer<int64_t> dev_probe_part_keys(n);
+    GpuBuffer<int64_t> dev_probe_part_idx(n);
+    GpuBuffer<int> dev_probe_offsets(np + 1);
+    std::vector<int> host_probe_offsets = radix_partition(
+        dev_probe_keys.data(), dev_probe_values.data(), n,
+        dev_probe_part_keys.data(), dev_probe_part_idx.data(),
+        dev_probe_offsets.data(), np);
+
+    (void)host_probe_offsets;  // offsets 已在 device 上，kernel 内部按 blockIdx 定位
+
+    // 3. 分配 count counter
+    size_t* dev_count = nullptr;
+    cudaMalloc(&dev_count, sizeof(size_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+    cudaMemsetAsync(dev_count, 0, sizeof(size_t));
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 4. Pass 1: 分区 probe count（grid = num_partitions，每 block 处理一个分区）
+    int block_size = 256;
+    if (is_left) {
+        partitioned_probe_count_kernel<true><<<np, block_size>>>(
+            dev_probe_part_keys.data(),
+            dev_probe_offsets.data(),
+            static_cast<const HashSlot*>(dev_part_slots_),
+            static_cast<const int32_t*>(dev_part_build_next_),
+            static_cast<const int*>(dev_slot_offsets_),
+            static_cast<const int*>(dev_radix_build_offsets_),
+            static_cast<const int*>(dev_num_slots_per_),
+            np, dev_count);
+    } else {
+        partitioned_probe_count_kernel<false><<<np, block_size>>>(
+            dev_probe_part_keys.data(),
+            dev_probe_offsets.data(),
+            static_cast<const HashSlot*>(dev_part_slots_),
+            static_cast<const int32_t*>(dev_part_build_next_),
+            static_cast<const int*>(dev_slot_offsets_),
+            static_cast<const int*>(dev_radix_build_offsets_),
+            static_cast<const int*>(dev_num_slots_per_),
+            np, dev_count);
+    }
+    cudaDeviceSynchronize();
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    size_t total_count = 0;
+    cudaMemcpy(&total_count, dev_count, sizeof(size_t), cudaMemcpyDeviceToHost);
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    if (total_count == 0) {
+        cudaFree(dev_count);
+        return;
+    }
+
+    // 5. Pass 2: 分区 probe write（写出全局 left/right 行索引）
+    GpuBuffer<int64_t> dev_out_left(total_count);
+    GpuBuffer<int64_t> dev_out_right(total_count);
+    cudaMemsetAsync(dev_count, 0, sizeof(size_t));
+
+    if (is_left) {
+        partitioned_probe_write_kernel<true><<<np, block_size>>>(
+            dev_probe_part_keys.data(), dev_probe_part_idx.data(),
+            dev_probe_offsets.data(),
+            static_cast<const HashSlot*>(dev_part_slots_),
+            static_cast<const int32_t*>(dev_part_build_next_),
+            static_cast<const int64_t*>(dev_radix_build_idx_),
+            static_cast<const int*>(dev_slot_offsets_),
+            static_cast<const int*>(dev_radix_build_offsets_),
+            static_cast<const int*>(dev_num_slots_per_),
+            np, dev_out_left.data(), dev_out_right.data(), dev_count);
+    } else {
+        partitioned_probe_write_kernel<false><<<np, block_size>>>(
+            dev_probe_part_keys.data(), dev_probe_part_idx.data(),
+            dev_probe_offsets.data(),
+            static_cast<const HashSlot*>(dev_part_slots_),
+            static_cast<const int32_t*>(dev_part_build_next_),
+            static_cast<const int64_t*>(dev_radix_build_idx_),
+            static_cast<const int*>(dev_slot_offsets_),
+            static_cast<const int*>(dev_radix_build_offsets_),
+            static_cast<const int*>(dev_num_slots_per_),
+            np, dev_out_left.data(), dev_out_right.data(), dev_count);
+    }
+    cudaDeviceSynchronize();
+    LIGHTNINGDB_CHECK_CUDA_ERROR();
+
+    // 6. 拷回 host
+    out_left_idx.resize(total_count);
+    out_right_idx.resize(total_count);
+    dev_out_left.copy_to_host(out_left_idx.data());
+    dev_out_right.copy_to_host(out_right_idx.data());
+    cudaFree(dev_count);
 }
 
 std::vector<int64_t> GpuHashJoinV2::extract_int64_keys(const Batch& batch,
@@ -205,6 +423,19 @@ void GpuHashJoinV2::free_gpu_resources() {
     }
     num_slots_ = 0;
     num_build_ = 0;
+
+    // Task 1: 释放 Radix Partition 资源
+    if (dev_radix_build_keys_) { cudaFree(dev_radix_build_keys_); dev_radix_build_keys_ = nullptr; }
+    if (dev_radix_build_idx_) { cudaFree(dev_radix_build_idx_); dev_radix_build_idx_ = nullptr; }
+    if (dev_radix_build_offsets_) { cudaFree(dev_radix_build_offsets_); dev_radix_build_offsets_ = nullptr; }
+    if (dev_part_slots_) { cudaFree(dev_part_slots_); dev_part_slots_ = nullptr; }
+    if (dev_part_build_next_) { cudaFree(dev_part_build_next_); dev_part_build_next_ = nullptr; }
+    if (dev_slot_offsets_) { cudaFree(dev_slot_offsets_); dev_slot_offsets_ = nullptr; }
+    if (dev_num_slots_per_) { cudaFree(dev_num_slots_per_); dev_num_slots_per_ = nullptr; }
+    radix_total_slots_ = 0;
+    host_build_offsets_.clear();
+    host_slot_offsets_.clear();
+    host_num_slots_per_.clear();
 }
 
 // ===================== Probe 阶段 =====================
@@ -245,19 +476,30 @@ Batch GpuHashJoinV2::next() {
         size_t num_probe = probe_keys.size();
         if (num_probe == 0) continue;
 
-        GpuBuffer<int64_t> dev_probe_keys(num_probe);
-        dev_probe_keys.copy_from_host(probe_keys.data(), num_probe);
+        std::vector<int64_t> host_left_idx;
+        std::vector<int64_t> host_right_idx;
+        size_t total_count = 0;
 
-        size_t* dev_count = nullptr;
-        cudaMalloc(&dev_count, sizeof(size_t));
-        LIGHTNINGDB_CHECK_CUDA_ERROR();
-        cudaMemsetAsync(dev_count, 0, sizeof(size_t));
-        LIGHTNINGDB_CHECK_CUDA_ERROR();
+        if (use_radix_partition_) {
+            // Task 1: Radix Partition 路径（大数据量逐分区 probe）
+            probe_radix(probe_keys.data(), num_probe, host_left_idx, host_right_idx);
+            total_count = host_left_idx.size();
+            if (total_count == 0) continue;
+        } else {
+            // 原路径：全局 hash table probe（build_size <= 1M）
+            GpuBuffer<int64_t> dev_probe_keys(num_probe);
+            dev_probe_keys.copy_from_host(probe_keys.data(), num_probe);
 
-        int block_size = 256;
-        size_t grid = (num_probe + block_size - 1) / block_size;
+            size_t* dev_count = nullptr;
+            cudaMalloc(&dev_count, sizeof(size_t));
+            LIGHTNINGDB_CHECK_CUDA_ERROR();
+            cudaMemsetAsync(dev_count, 0, sizeof(size_t));
+            LIGHTNINGDB_CHECK_CUDA_ERROR();
 
-        // Pass 1: count
+            int block_size = 256;
+            size_t grid = (num_probe + block_size - 1) / block_size;
+
+            // Pass 1: count
         if (use_shared_memory_) {
             // V2 路径：shared memory probe
             size_t smem_size = num_slots_ * sizeof(HashSlot);
@@ -308,14 +550,14 @@ Batch GpuHashJoinV2::next() {
         cudaDeviceSynchronize();
         LIGHTNINGDB_CHECK_CUDA_ERROR();
 
-        size_t total_count = 0;
-        cudaMemcpy(&total_count, dev_count, sizeof(size_t), cudaMemcpyDeviceToHost);
-        LIGHTNINGDB_CHECK_CUDA_ERROR();
+            total_count = 0;
+            cudaMemcpy(&total_count, dev_count, sizeof(size_t), cudaMemcpyDeviceToHost);
+            LIGHTNINGDB_CHECK_CUDA_ERROR();
 
-        if (total_count == 0) {
-            cudaFree(dev_count);
-            continue;
-        }
+            if (total_count == 0) {
+                cudaFree(dev_count);
+                continue;
+            }
 
         GpuBuffer<int64_t> dev_out_left(total_count);
         GpuBuffer<int64_t> dev_out_right(total_count);
@@ -377,11 +619,12 @@ Batch GpuHashJoinV2::next() {
         cudaDeviceSynchronize();
         LIGHTNINGDB_CHECK_CUDA_ERROR();
 
-        std::vector<int64_t> host_left_idx(total_count);
-        std::vector<int64_t> host_right_idx(total_count);
-        dev_out_left.copy_to_host(host_left_idx.data());
-        dev_out_right.copy_to_host(host_right_idx.data());
-        cudaFree(dev_count);
+            host_left_idx.resize(total_count);
+            host_right_idx.resize(total_count);
+            dev_out_left.copy_to_host(host_left_idx.data());
+            dev_out_right.copy_to_host(host_right_idx.data());
+            cudaFree(dev_count);
+        }
 
         // 组装输出列：把所有匹配的行追加到 output_cols
         // 不在内部循环里 flush，匹配 CPU/V1 版本行为
@@ -439,6 +682,7 @@ void GpuHashJoinV2::reset() {
     build_done_ = false;
     left_exhausted_ = false;
     use_shared_memory_ = false;
+    use_radix_partition_ = false;  // Task 1: 重置 radix 路径标志
 }
 
 }  // namespace lightningdb

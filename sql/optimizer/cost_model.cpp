@@ -82,6 +82,9 @@ size_t CostModel::estimate_rows(const LogicalPlanNode& plan) {
                 return lim < in ? lim : in;
             }
             return estimate_rows(*plan.children[0]);
+        case LogicalOpType::CREATE_TABLE:
+            // DDL 不参与查询行数估算
+            return 0;
     }
     return 0;
 }

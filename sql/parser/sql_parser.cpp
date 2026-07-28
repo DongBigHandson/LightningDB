@@ -13,7 +13,9 @@ static bool is_keyword(const std::string& word) {
     static const std::unordered_set<std::string> kw = {
         "SELECT", "FROM", "WHERE", "GROUP", "BY", "JOIN", "ON",
         "ORDER", "LIMIT", "AND", "OR", "INNER", "LEFT", "RIGHT",
-        "OUTER", "ASC", "DESC", "AS", "NOT"
+        "OUTER", "ASC", "DESC", "AS", "NOT",
+        "CREATE", "TABLE",
+        "INSERT", "INTO", "VALUES"
     };
     std::string upper;
     upper.reserve(word.size());
@@ -245,14 +247,191 @@ std::unique_ptr<LogicalPlanNode> SQLParser::parse(const std::string& sql) {
     tokens_ = tokenize(sql);
     pos_ = 0;
 
-    auto plan = parse_select();
+    // 按首关键字分发：
+    //   CREATE → parse_create_table
+    //   INSERT → parse_insert
+    //   其它（SELECT 等）→ parse_select
+    std::unique_ptr<LogicalPlanNode> plan;
+    const Token& first = peek();
+    if (first.type == Token::KEYWORD && iequals(first.value, "CREATE")) {
+        plan = parse_create_table();
+    } else if (first.type == Token::KEYWORD && iequals(first.value, "INSERT")) {
+        plan = parse_insert();
+    } else {
+        plan = parse_select();
+    }
 
-    // 解析完 SELECT 后，应当到达输入末尾（允许末尾分号已被 tokenizer 跳过）
+    // 解析完整条语句后，应当到达输入末尾（末尾分号已被 tokenizer 跳过）
     const Token& t = peek();
     if (t.type != Token::END) {
         error("Unexpected token after statement: '" + t.value + "'", t.position);
     }
     return plan;
+}
+
+// ---------------- CREATE TABLE 语句 ----------------
+// 语法：
+//   CREATE TABLE table_name ( col1 TYPE1, col2 TYPE2, ... )
+// 支持类型：INT / BIGINT / FLOAT / DOUBLE / VARCHAR（大小写不敏感）
+// 类型名未注册为关键字，按 IDENT 读取后校验。
+std::unique_ptr<LogicalPlanNode> SQLParser::parse_create_table() {
+    expect_keyword("CREATE", "start of create table");
+    expect_keyword("TABLE", "after CREATE");
+
+    // 表名
+    std::string table_name = expect_ident("create table name");
+
+    expect_punct('(', "create table column list");
+
+    auto node = std::make_unique<LogicalPlanNode>(LogicalOpType::CREATE_TABLE);
+    node->create_table.table_name = table_name;
+
+    // 循环解析列定义：列名 + 类型，逗号分隔，至少一列
+    while (true) {
+        std::string col_name = expect_ident("column name");
+
+        // 类型名：读一个 IDENT（INT/BIGINT/FLOAT/DOUBLE/VARCHAR 未注册为关键字）
+        const Token& type_tok = peek();
+        if (type_tok.type != Token::IDENT) {
+            error("Expected column type but got: '" + type_tok.value + "'",
+                  type_tok.position);
+        }
+        std::string type_name = consume().value;
+
+        // 大小写不敏感校验类型名
+        std::string type_upper;
+        type_upper.reserve(type_name.size());
+        for (char c : type_name) {
+            type_upper += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        if (type_upper != "INT" && type_upper != "BIGINT" &&
+            type_upper != "FLOAT" && type_upper != "DOUBLE" &&
+            type_upper != "VARCHAR") {
+            error("Unsupported column type: '" + type_name +
+                  "' (supported: INT, BIGINT, FLOAT, DOUBLE, VARCHAR)",
+                  type_tok.position);
+        }
+
+        CreateTableColumnDef col_def;
+        col_def.name = col_name;
+        col_def.type = type_upper;  // 统一存大写，便于后续映射
+        node->create_table.columns.push_back(std::move(col_def));
+
+        // 逗号继续，右括号结束
+        if (check_punct(',')) {
+            consume();  // 消费 ,
+            continue;
+        }
+        if (check_punct(')')) {
+            break;
+        }
+        const Token& t = peek();
+        error("Expected ',' or ')' in column list but got: '" + t.value + "'",
+              t.position);
+    }
+
+    expect_punct(')', "end of create table column list");
+
+    return node;
+}
+
+// ---------------- INSERT 语句 ----------------
+// 语法：
+//   INSERT INTO table_name VALUES (v1, v2, ...), (v3, v4, ...)
+// 值类型：
+//   - NUMBER 无小数点 → InsertValue::INT（int64）
+//   - NUMBER 含小数点 → InsertValue::DOUBLE
+//   - STRING 单引号   → InsertValue::STRING
+// 暂不支持列名指定（INSERT INTO t (a,b) VALUES ...）。
+std::unique_ptr<LogicalPlanNode> SQLParser::parse_insert() {
+    expect_keyword("INSERT", "start of insert");
+    expect_keyword("INTO", "after INSERT");
+
+    // 表名
+    std::string table_name = expect_ident("insert target table");
+
+    expect_keyword("VALUES", "in INSERT");
+
+    auto node = std::make_unique<LogicalPlanNode>(LogicalOpType::INSERT);
+    node->insert.table_name = table_name;
+
+    // 循环解析多行：(v1, v2, ...), (v3, v4, ...
+    while (true) {
+        expect_punct('(', "insert values row");
+
+        std::vector<InsertValue> row;
+        // 解析一行内的值列表，逗号分隔，至少一个值
+        while (true) {
+            const Token& t = peek();
+            InsertValue v;
+
+            // 支持负数字面量：'-' 后跟 NUMBER
+            bool negative = false;
+            if (t.type == Token::OP && t.value == "-") {
+                negative = true;
+                consume();  // 消费 -
+                const Token& nt = peek();
+                if (nt.type != Token::NUMBER) {
+                    error("Expected number after '-' in VALUES but got: '" +
+                              nt.value + "'",
+                          nt.position);
+                }
+            }
+
+            if (peek().type == Token::NUMBER) {
+                Token num_tok = consume();
+                if (num_tok.value.find('.') != std::string::npos) {
+                    // 浮点字面量
+                    v.type = InsertValue::DOUBLE;
+                    try {
+                        v.double_val = std::stod(num_tok.value);
+                    } catch (...) {
+                        error("Invalid number: '" + num_tok.value + "'",
+                              num_tok.position);
+                    }
+                    if (negative) v.double_val = -v.double_val;
+                } else {
+                    // 整数字面量
+                    v.type = InsertValue::INT;
+                    try {
+                        v.int_val = std::stoll(num_tok.value);
+                    } catch (...) {
+                        error("Invalid integer: '" + num_tok.value + "'",
+                              num_tok.position);
+                    }
+                    if (negative) v.int_val = -v.int_val;
+                }
+            } else if (!negative && t.type == Token::STRING) {
+                consume();
+                v.type = InsertValue::STRING;
+                v.string_val = t.value;
+            } else {
+                error("Expected NUMBER or STRING in VALUES but got: '" +
+                          t.value + "'",
+                      t.position);
+            }
+            row.push_back(std::move(v));
+
+            // 逗号继续下一个值，右括号结束本行
+            if (check_punct(',')) {
+                consume();  // 消费 ,
+                continue;
+            }
+            break;
+        }
+
+        expect_punct(')', "end of insert values row");
+        node->insert.rows.push_back(std::move(row));
+
+        // 逗号继续下一行，否则结束
+        if (check_punct(',')) {
+            consume();  // 消费 ,
+            continue;
+        }
+        break;
+    }
+
+    return node;
 }
 
 // ---------------- SELECT 语句 ----------------

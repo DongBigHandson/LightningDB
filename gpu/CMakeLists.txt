@@ -4,6 +4,7 @@
 
 add_library(lightningdb_gpu STATIC
     memory/gpu_column.cu
+    memory/gpu_buffer_pool.cpp
     kernels/hash_join_common.cu
 )
 

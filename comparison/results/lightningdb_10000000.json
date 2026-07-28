@@ -1,0 +1,9 @@
+{
+  "rows": 10000000,
+  "reps": 5,
+  "lightningdb": [
+    {"name": "Q1_scalar_agg", "desc": "SELECT SUM(amount), COUNT(*), AVG(amount), MIN(amount), MAX(amount) FROM orders", "cpu_ms": 197, "cpu_rows": 1, "cpu_error": "", "gpu_baseline_ms": 905, "gpu_optimized_ms": 189, "gpu_pipeline_ms": 208, "gpu_chunk_pipeline_ms": 210, "gpu_rows": 1, "gpu_error": ""},
+    {"name": "Q2_group_by", "desc": "SELECT customer_id, SUM(amount), COUNT(*) FROM orders GROUP BY customer_id", "cpu_ms": 268, "cpu_rows": 10000, "cpu_error": "", "gpu_baseline_ms": 549, "gpu_optimized_ms": 147, "gpu_pipeline_ms": 135, "gpu_chunk_pipeline_ms": 25, "gpu_rows": 10000, "gpu_error": ""},
+    {"name": "Q3_filter_agg", "desc": "SELECT customer_id, SUM(amount) FROM orders WHERE amount > 5000 GROUP BY customer_id", "cpu_ms": 992, "cpu_rows": 10000, "cpu_error": "", "gpu_baseline_ms": 648, "gpu_optimized_ms": 137, "gpu_pipeline_ms": 131, "gpu_chunk_pipeline_ms": 26, "gpu_rows": 10000, "gpu_error": ""}
+  ]
+}

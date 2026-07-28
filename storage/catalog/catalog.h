@@ -13,6 +13,10 @@ public:
     // 注册一张表。若同名表已存在会被覆盖。
     void add_table(std::unique_ptr<Table> table);
 
+    // 创建一张新表并注册。返回 true 表示创建成功；
+    // 若同名表已存在则不覆盖，返回 false。
+    bool create_table(const std::string& name, const Schema& schema);
+
     // 按名查表，找不到返回 nullptr。
     Table* get_table(const std::string& name);
 

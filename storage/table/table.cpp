@@ -79,4 +79,99 @@ std::unique_ptr<Column> Table::get_column(size_t col_idx) const {
     return result;
 }
 
+// 批量插入多行数据。
+// 按表的 schema 列类型把 InsertValue 转换后写入当前 chunk。
+// 类型转换规则：
+//   INT32  ← InsertValue::INT（窄化为 int32_t）
+//   INT64  ← InsertValue::INT
+//   FLOAT  ← InsertValue::DOUBLE 或 INT（转 float）
+//   DOUBLE ← InsertValue::DOUBLE 或 INT（转 double）
+//   STRING ← InsertValue::STRING
+void Table::insert_rows(const std::vector<std::vector<InsertValue>>& rows) {
+    const size_t col_count = schema_.column_count();
+    if (col_count == 0) {
+        throw std::runtime_error("Table::insert_rows: table '" + name_ +
+                                 "' has no columns");
+    }
+
+    for (size_t r = 0; r < rows.size(); r++) {
+        const auto& row = rows[r];
+        if (row.size() != col_count) {
+            throw std::runtime_error(
+                "Table::insert_rows: row " + std::to_string(r) +
+                " has " + std::to_string(row.size()) +
+                " values but table '" + name_ + "' expects " +
+                std::to_string(col_count));
+        }
+
+        // 取一个可写的 chunk（满了会自动新建）
+        Chunk* chunk = current_chunk();
+
+        for (size_t c = 0; c < col_count; c++) {
+            const InsertValue& v = row[c];
+            TypeId col_type = schema_.column(c).type;
+            switch (col_type) {
+                case TypeId::INT32: {
+                    if (v.type != InsertValue::INT) {
+                        throw std::runtime_error(
+                            "Table::insert_rows: type mismatch at row " +
+                            std::to_string(r) + " col " + std::to_string(c) +
+                            " (column INT32 expects integer value)");
+                    }
+                    chunk->append_int32(c, static_cast<int32_t>(v.int_val));
+                    break;
+                }
+                case TypeId::INT64: {
+                    if (v.type != InsertValue::INT) {
+                        throw std::runtime_error(
+                            "Table::insert_rows: type mismatch at row " +
+                            std::to_string(r) + " col " + std::to_string(c) +
+                            " (column INT64 expects integer value)");
+                    }
+                    chunk->append_int64(c, v.int_val);
+                    break;
+                }
+                case TypeId::FLOAT: {
+                    // 允许整数字面量写入浮点列
+                    if (v.type == InsertValue::DOUBLE) {
+                        chunk->append_float(c, static_cast<float>(v.double_val));
+                    } else if (v.type == InsertValue::INT) {
+                        chunk->append_float(c, static_cast<float>(v.int_val));
+                    } else {
+                        throw std::runtime_error(
+                            "Table::insert_rows: type mismatch at row " +
+                            std::to_string(r) + " col " + std::to_string(c) +
+                            " (column FLOAT expects numeric value)");
+                    }
+                    break;
+                }
+                case TypeId::DOUBLE: {
+                    // 允许整数字面量写入浮点列
+                    if (v.type == InsertValue::DOUBLE) {
+                        chunk->append_double(c, v.double_val);
+                    } else if (v.type == InsertValue::INT) {
+                        chunk->append_double(c, static_cast<double>(v.int_val));
+                    } else {
+                        throw std::runtime_error(
+                            "Table::insert_rows: type mismatch at row " +
+                            std::to_string(r) + " col " + std::to_string(c) +
+                            " (column DOUBLE expects numeric value)");
+                    }
+                    break;
+                }
+                case TypeId::STRING: {
+                    if (v.type != InsertValue::STRING) {
+                        throw std::runtime_error(
+                            "Table::insert_rows: type mismatch at row " +
+                            std::to_string(r) + " col " + std::to_string(c) +
+                            " (column STRING expects string value)");
+                    }
+                    chunk->append_string(c, v.string_val);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace lightningdb

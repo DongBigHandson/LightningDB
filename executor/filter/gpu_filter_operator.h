@@ -31,6 +31,11 @@ public:
     void reset() override;
     const Schema& output_schema() const override { return output_schema_; }
 
+    // 暴露原始谓词 Expr，供 GpuAggOperator 的 Fused Filter+Agg 路径解析复用
+    const std::unique_ptr<Expr>& predicate_expr() const { return predicate_; }
+    // 暴露 child（通常为 GpuScanOperator），Fused 路径需直接从 Scan 拉取原始数据
+    Operator* child() const { return child_.get(); }
+
 private:
     std::unique_ptr<Operator> child_;
     std::unique_ptr<Expr> predicate_;

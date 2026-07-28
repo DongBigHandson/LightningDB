@@ -1,0 +1,14 @@
+{
+  "mode": "join",
+  "join": {
+    "rows_probe": 10000000,
+    "rows_build": 1100000,
+    "baseline_ms": 419.40,
+    "radix_ms": 497.12,
+    "speedup": 0.8437,
+    "baseline_rows": 10000000,
+    "radix_rows": 10000000,
+    "baseline_error": "",
+    "radix_error": ""
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "mode": "concurrent",
+  "scale": 10000000,
+  "reps": 5,
+  "concurrent_queries": 4,
+  "query": "Q3_filter_agg",
+  "rows_per_query": 10000,
+  "results": {
+    "serial_ms": 33.76,
+    "concurrent_ms": 14.76,
+    "speedup": 2.2870,
+    "qps_serial": 118.47,
+    "qps_concurrent": 270.96,
+    "qps_improvement": 2.2870,
+    "target_qps_improvement": 2.0,
+    "passed": true
+  }
+}

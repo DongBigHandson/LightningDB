@@ -11,6 +11,12 @@ namespace lightningdb {
 // 超过此值时 V2 fallback 到 V1
 constexpr size_t kV2MaxSharedSlots = 8000;  // 8000 * 12 bytes ≈ 96KB
 
+// Task 1 (gpu-comprehensive-expansion): Radix Partition 阈值
+// build_size > 1M 行时启用 Radix Partition 路径（按 hash 高 8 位分 256 区，
+// 逐分区 Build+Probe，提升 cache 命中率）。
+constexpr size_t kRadixPartitionThreshold = 1'000'000;  // 1M 行
+constexpr int kRadixNumPartitions = 256;
+
 // GPU Hash Join V2：Shared Memory 优化版
 //
 // 与 V1 的区别：
@@ -62,9 +68,38 @@ private:
     // V2 是否启用 shared memory 优化（运行时根据 num_slots 决定）
     bool use_shared_memory_ = false;
 
+    // Task 1: Radix Partition 状态（build_size > kRadixPartitionThreshold 时启用）
+    bool use_radix_partition_ = false;
+
+    // 分区后的 build 数据（device）
+    void* dev_radix_build_keys_ = nullptr;   // int64_t*：分区后的 build keys
+    void* dev_radix_build_idx_ = nullptr;     // int64_t*：分区后的 build 原始行索引
+    void* dev_radix_build_offsets_ = nullptr; // int[257]：每分区 build 起始偏移
+
+    // 逐分区 hash 表（device，连续存放，通过 offsets 定位）
+    void* dev_part_slots_ = nullptr;          // HashSlot*：所有分区 slot 连续
+    void* dev_part_build_next_ = nullptr;     // int32_t*：所有分区 build_next 连续
+    void* dev_slot_offsets_ = nullptr;        // int[257]：每分区 slot 偏移
+    void* dev_num_slots_per_ = nullptr;       // int[256]：每分区 slot 数
+
+    // host 端偏移（用于 launch 参数计算）
+    std::vector<int> host_build_offsets_;     // [257]
+    std::vector<int> host_slot_offsets_;      // [257]
+    std::vector<int> host_num_slots_per_;     // [256]
+    int radix_total_slots_ = 0;               // dev_part_slots_ 总 slot 数
+
     static constexpr size_t kOutputBatchSize = 65536;
 
     void build_phase();
+
+    // Task 1: Radix Partition 路径的 build 阶段（分区 + 逐分区建 hash 表）
+    void build_phase_radix(const int64_t* dev_build_keys);
+
+    // Task 1: Radix Partition 路径的 probe（处理一个 left batch）
+    // 返回匹配的 (left_idx, right_idx) 对，left_idx/right_idx 为全局行索引
+    void probe_radix(const int64_t* probe_keys, size_t num_probe,
+                     std::vector<int64_t>& out_left_idx,
+                     std::vector<int64_t>& out_right_idx);
 
     // 判断是否应该使用 shared memory 优化
     bool should_use_shared_memory() const {
