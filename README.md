@@ -1,8 +1,8 @@
 # LightningDB
 
-从零实现的 GPU 加速列存数据库原型。求职作品集项目。
+A GPU-accelerated columnar OLAP database built from scratch in C++17 + CUDA. Portfolio project.
 
-独立实现 SQL parser、列式存储、CPU/GPU 双路径执行引擎和 cost-based 查询优化器，88 个单元测试，TPC-H 大规模 JOIN 场景 GPU 比 CPU 快 1.35x。
+Implements a self-contained SQL parser, columnar storage, a CPU/GPU dual-path execution engine, and a cost-based optimizer. **Hot-mode GPU queries beat DuckDB on Q1/Q2/Q3 at 10M rows**, and the CPU path outperforms MySQL by 6-50x on OLAP aggregations. 88 unit tests, TPC-H benchmark included.
 
 ## 技术栈
 
@@ -51,6 +51,32 @@ SQL 文本
 │  字典编码      │
 └───────────────┘
 ```
+
+## Performance Highlights
+
+Full benchmark scripts and raw JSON results are in [comparison/](comparison/). Headline numbers on 10M-row single-table OLAP queries (median of 5 runs + 1 warmup):
+
+### LightningDB GPU (hot, data resident) vs DuckDB
+
+| Query | LightningDB GPU hot | DuckDB | Speedup |
+|-------|---------------------|--------|---------|
+| Q1 scalar agg (SUM/COUNT/AVG/MIN/MAX) | **1.74 ms** | 3.7 ms | **2.13x** |
+| Q2 GROUP BY (10K groups) | **14.83 ms** | 46.6 ms | **3.14x** |
+| Q3 Filter + GROUP BY | **9.76 ms** | 33.3 ms | **3.41x** |
+
+### LightningDB CPU vs MySQL (no index)
+
+| Query (1M rows) | LightningDB CPU | MySQL | Speedup |
+|-----------------|-----------------|-------|---------|
+| Q1 scalar agg | 20 ms | 813 ms | **40.7x** |
+| Q2 GROUP BY | 30 ms | 1516 ms | **50.5x** |
+| Q3 Filter + GROUP BY | 104 ms | 1053 ms | **10.1x** |
+
+### GPU optimization journey (10M rows, Q3 Filter+GROUP BY)
+
+648 ms (baseline) → 137 ms (perfect hash + fused kernel) → 131 ms (mem pool + multi-stream) → 26 ms (chunk pipeline) → **9.76 ms hot** (data residency). **66x total speedup.**
+
+Charts: [vs MySQL/DuckDB](comparison/results/vs_mysql_chart.png) · [GPU speedup](comparison/results/gpu_speedup_chart.png) · [latency](comparison/results/latency_chart.png). Full report: [comparison/report.md](comparison/report.md).
 
 ## Quick Start
 
@@ -106,6 +132,82 @@ ctest --test-dir build --build-config Release --output-on-failure
 .\build\bin\Release\gpu_join_bench.exe     # GPU Hash Join V1 vs V2
 ```
 
+### 交互式 SQL 控制台 (CLI)
+
+启动后预加载 100 万行 `orders` 示例数据，可直接输入 SQL 交互查询：
+
+```powershell
+.\build\bin\Release\lightningdb_cli.exe
+```
+
+```
+====================================
+  LightningDB Interactive SQL Console
+====================================
+Type 'help' for help, 'exit' to quit.
+
+Generating sample data (1,000,000 rows for table orders)...done
+Warming up GPU runtime...done (75.12 ms)
+
+lightningdb> tables
+Tables: (catalog has no list API; known table: orders)
+  orders (1000000 rows)
+
+lightningdb> SELECT COUNT(*) FROM orders;
+COUNT(*)
+--------------------------------------------------------------------------------
+1000000
+1 row(s) in total
+Elapsed: 2.63 ms [GPU]
+
+lightningdb> gpu
+[GPU forced]
+lightningdb> SELECT customer_id, SUM(amount) FROM orders GROUP BY customer_id;
+customer_id | SUM(amount)
+--------------------------------------------------------------------------------
+0 | 504950
+1 | 504900
+...
+50 rows total
+Elapsed: 78.77 ms [GPU]
+
+lightningdb> residency on
+[GPU data residency enabled]
+lightningdb> SELECT customer_id, SUM(amount) FROM orders GROUP BY customer_id;
+... (residency hit, no H2D)
+Elapsed: 14.83 ms [GPU]
+
+lightningdb> CREATE TABLE t (a INT, b INT);
+OK (0.12 ms)
+lightningdb> INSERT INTO t VALUES (1, 10), (2, 20), (3, 30);
+OK (0.03 ms)
+lightningdb> SELECT SUM(a) FROM t;
+SUM(a)
+--------------------------------------------------------------------------------
+6
+1 row(s) in total
+Elapsed: 0.05 ms [CPU]
+
+lightningdb> exit
+Bye!
+```
+
+**CLI 内置命令**（不需要分号）：
+
+| 命令 | 作用 |
+|------|------|
+| `help` | 显示帮助 |
+| `tables` | 列出已知表 |
+| `schema <table>` | 查看表结构 |
+| `gpu` / `cpu` / `auto` | 强制 GPU / CPU / 自动选择 |
+| `residency on` / `residency off` | 开启 / 关闭 GPU 显存驻留 |
+| `clear` | 清空当前输入缓冲区 |
+| `exit` / `quit` | 退出 |
+
+**支持的 SQL**：`CREATE TABLE` / `INSERT INTO ... VALUES` / `SELECT ... FROM ... [WHERE ...] [GROUP BY ...] [JOIN ...] [ORDER BY ...]`，类型支持 `INT` / `BIGINT` / `FLOAT` / `DOUBLE` / `VARCHAR`。SQL 可跨行输入，以 `;` 结尾执行。
+
+**启动期 GPU 预热**：CLI 启动时主动触发 CUDA context、`GpuStreamManager`、`GpuMemoryPool` 的初始化并预分配 1MB 显存块，让内存池有缓存块可复用。这样首次 GPU 查询无需承担 50-70ms 的初始化开销（例如 `SELECT COUNT(*) FROM orders` 首次从 71ms 降到 2.6ms）。
+
 ## Benchmark 结果摘要
 
 ### 单算子
@@ -142,22 +244,25 @@ LightningDB/
 │   ├── scan/ filter/ join/ agg/ project/   # 算子（CPU + GPU）
 │   └── pipeline/       # Pipeline 调度 + Executor 入口
 ├── gpu/                # CUDA kernel + GpuBuffer/GpuColumn
+│   ├── memory/         # cudaMemPool + GpuBufferPool（数据驻留）+ PinnedHostBuffer
+│   ├── stream/         # 多流双缓冲 stream manager
+│   └── kernels/        # filter / agg / reduce / radix partition kernels
+├── cli/                # 交互式 SQL 控制台（lightningdb_cli）
 ├── tools/              # TPC-H 数据生成 + 加载
 ├── bench/              # Google Benchmark 用例
+├── comparison/         # vs MySQL / DuckDB 对比测试脚本 + 结果 + 报告
 ├── tests/              # 88 个单元测试
-├── docs/               # 设计文档 + 性能分析 + 求职素材
+├── docs/               # 设计文档 + 性能分析
 └── results/            # benchmark 原始输出 + 报告
 ```
 
 ## 设计文档
 
-- [项目 Spec](../.trae/specs/build-gpu-database-from-scratch/spec.md) — 10 个里程碑（M1-M10）完整规划
 - [M7 GPU Hash Join 优化对比](docs/join-optimization.md) — V1 基础版 vs V2 共享内存优化
 - [M10 性能分析报告](docs/performance-analysis.md) — 各算子瓶颈分析 + 优化方向
 - [TPC-H Benchmark 结果](results/tpch_results.md) — 5 个简化查询 CPU vs GPU 对比
 - [技术博客草稿](docs/blog-draft.md) — "从零实现 GPU 加速数据库的 6 个月"
-- [简历素材](docs/resume-bullets.md) — bullet points + 面试准备
-- [HeavyDB 调研](../research/heavydb-architecture.md) | [BlazingSQL 调研](../research/blazingsql-architecture.md) | [PG-Strom 调研](../research/pgstrom-architecture.md)
+- [对比测试报告](comparison/report.md) — vs MySQL / DuckDB 完整测试报告 + 优化历程
 
 ## 里程碑
 
